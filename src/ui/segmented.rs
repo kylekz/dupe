@@ -11,8 +11,6 @@ pub struct SegmentProps {
     pub count: Prop<Option<u32>>,
     #[prop(default)]
     pub selected: Prop<bool>,
-    #[prop(default)]
-    pub disabled: Prop<bool>,
 }
 
 /// The events of [`Segment`].
@@ -28,7 +26,6 @@ pub fn Segment(props: SegmentProps, cx: Scope<SegmentEvent>) -> impl IntoElement
     let selected = props.selected;
     base::toggle()
         .pressed(selected)
-        .disabled(props.disabled)
         .on_change(move |_: &bool| {
             if !selected.get_untracked() {
                 cx.emit(SegmentEvent::Select);
@@ -75,7 +72,6 @@ pub fn Segment(props: SegmentProps, cx: Scope<SegmentEvent>) -> impl IntoElement
         .duration(INSTANT)
         .ease_out()
         .focus_visible(focus_ring)
-        .disabled_style(|s| s.opacity(0.45))
         .child(text(props.label))
         .child(when(
             move || props.count.get().is_some(),

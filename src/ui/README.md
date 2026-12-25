@@ -11,15 +11,16 @@ A page is a component in `src/pages/`. It reads the store, builds from `ui`, and
 | The page's frame | `page(header_bar().child(..), content, Some(footer_bar().child(..).into_element()))`, `wordmark()`, `title(..)`, `footer_total(figure, line, note)` |
 | Actions | `button().label(..).variant(..).size(..).icon(..).on_press(..)`, `icon_button().icon(..).label(..)` |
 | Choices | `switch()`, `checkbox()` and `radio()` (both take a `.note(..)`), and `option_card()` inside `radio_group("name")`, `segment()` inside `segments("name")` |
-| Text | `text_input()` with `.error(..)`, or `.wrong(..)` when the page says beside it what is wrong |
+| Text | `text_input()`, with `.wrong(..)` while the page says beside it what is wrong |
 | Pictures | `sample_picture(width, Framing::WHOLE)` (part of the program), `thumb()`, `keep_ring()`, `badge(BadgeKind::.., ..)`, `icon(IconName::.., size)` |
 | Things to press | `row_button()` in a list, `frame_toggle()` inside `frame_group("name")` for pictures of which one is kept |
-| Over the page | `popover()`, `dialog(open, title, on_close, content)`, `confirm(..).await`, `store.say(..)` for a notice |
+| Rows that move or go | `movers(name, first, last, step)` for the buttons up and down, `RowFocus` where pressing a control takes its row away |
+| Over the page | `popover(open, inside)` with `popover_panel(inside, "name")` as its child, `dialog(open, title, on_close, content)`, `confirm(..).await`, `store.say(..)` for a notice |
 | Progress | `progress().value(Some(0.5))`, `None` while the end is unknown |
 | Colors, radii | `ground panel raise ink muted line primary inverse strip on_strip strip_muted keep …`, `radius_card …` in `tokens.rs`: pass them by name, `.bg(panel)` |
 | Type | `.type_display() .type_large() .type_heading() .type_subheading() .type_body() .type_small() .type_caption()`, `.medium()`, `.semibold()` |
 | Numbers, paths, dates | `crate::format`; a file's time goes through `format::local(ms)` first |
-| "Where should duplicates go?" | `pages/place.rs`: `place_picker().wide(true)` for the new scan's page, `place_popover()` in the review's footer |
+| "Where should duplicates go?" | `pages/place.rs`: `place_picker().wide(true)` for the new scan's page, `place_popover(open)` in the review's footer |
 
 Yellow (`keep`) means kept, and nothing else. One `ButtonVariant::Primary` per screen; popovers and dialogs may have their own.
 
@@ -47,6 +48,12 @@ let state = computed(move || store.group(id));
 Ask `store.preview(file, side)` inside a binding: the first read queues it, the newest request is made first. Use few sizes (400 for cards, 1600 or more for the comparison), since each is a file of its own. For files that are not in the report (a running scan's, a trash folder's) use `store.preview_of(path, side)`. The paths are always copies in the app's cache folder. Never give `image()` an original: Windows cannot move a file that is open.
 
 The review stays mounted while the comparison or the trash folder shows, so it keeps its scroll position. Anything it does on its own (keys, timers) must check `store.page()`.
+
+## The mouse and the keyboard
+
+- **People double-click everything.** The next page often has another button at the same spot, and the next row moves up under the pointer. `button()` and `icon_button()` leave out the second press of a double click when what they say has changed since the first (`OnePress` in `press.rs`). Give any other control that can go away or lead elsewhere the same, and make each button's name tell what it is about ("Restore a.jpg to Downloads").
+- **The focus goes with the view that has it.** After that Tab begins at the top of the window. Hand it on: `RowFocus` in lists, `element_ref().focus()` elsewhere.
+- **A popover does not take the focus by itself**: Tab would go through the whole page first. `popover()` moves it into `popover_panel()`.
 
 ## Traps in nsh 0.11
 

@@ -8,7 +8,7 @@ use dupe_core::{
 };
 use nsh_core::prelude::*;
 
-use crate::format;
+use crate::{format, pages::match_kind};
 
 /// One copy, as the page names it.
 #[derive(Debug, Clone, PartialEq)]
@@ -87,23 +87,13 @@ impl Facts {
             })
             .collect();
         let kind = files.first()?.kind();
-        let what = match (group.level, kind) {
-            (MatchLevel::Identical, _) => "Identical",
-            (MatchLevel::Resaved, MediaKind::Photo) => "Same picture",
-            (MatchLevel::Resaved, MediaKind::Video) => "Same video",
-            (MatchLevel::Similar, _) => "Similar shots",
-        };
-        let many = match group.level {
-            MatchLevel::Similar => "files",
-            _ => "copies",
-        };
         let first = names.first()?;
         let siblings: Vec<&str> = names.iter().map(String::as_str).collect();
         let title = names::without_copy_mark(first, &siblings).unwrap_or(first.clone());
         Some(Self {
             group: id,
             title: stem(&title).to_owned().into(),
-            what: format!("{what}, {} {many}", format::count(files.len())).into(),
+            what: match_kind(group.level, kind, files.len()).into(),
             items,
         })
     }
@@ -147,12 +137,8 @@ fn choice(report: &ScanReport, group: &Group, rules: &RuleSet) -> Option<FileId>
     }
 }
 
-/// The folder of `file`, `Pictures` for one at the top of the scanned folder.
 fn folder(report: &ScanReport, file: &MediaFile) -> String {
-    match file.folder() {
-        top if top.as_os_str().is_empty() => format::name(&report.root),
-        folder => folder.display().to_string(),
-    }
+    format::inside(&report.root, file.folder())
 }
 
 pub fn rule_name(rule: Rule) -> &'static str {

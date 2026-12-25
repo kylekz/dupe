@@ -2,7 +2,7 @@
 //! disk when it stopped halfway.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -45,6 +45,10 @@ pub(super) struct Item {
     pub kept: PathBuf,
     pub state: EntryState,
     pub seen: Mark,
+    /// It went to the system's recycle bin. It can come back from there, so
+    /// this only says not to miss it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sent: bool,
 }
 
 /// A kept file's new name.
@@ -81,6 +85,11 @@ impl Item {
             EntryState::InTrash => is_it(),
             EntryState::Planned => is_it() && !self.is_at_original(),
         }
+    }
+
+    /// As far as the record knows, for when its folder cannot be looked at.
+    pub fn may_be_in_trash(&self) -> bool {
+        self.state != EntryState::Restored && !self.sent
     }
 
     fn entry(&self) -> Entry {
@@ -160,6 +169,33 @@ impl Record {
         changed
     }
 
+    /// The folder that its trashed files are in, when that is not there. A
+    /// trash folder of its own that is missing beside others was deleted.
+    pub fn missing_folder(&self) -> Option<&Path> {
+        let (folder, beside) = match &self.place {
+            TrashPlace::Folder { path } => (path.as_path(), path.parent()),
+            _ => (self.root.as_path(), None),
+        };
+        let is_away = !disk::is_folder(folder) && !beside.is_some_and(disk::is_folder);
+        is_away.then_some(folder)
+    }
+
+    /// Notes which of its files, by their keys, went to the recycle bin. True
+    /// when that changed anything.
+    pub fn mark_sent(&mut self, keys: &HashSet<String>) -> bool {
+        let mut changed = false;
+        for item in &mut self.entries {
+            if !item.sent
+                && keys.contains(&paths::key(&item.trashed))
+                && !disk::is_there(&item.trashed)
+            {
+                item.sent = true;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub fn batch(&self, entries: Vec<Entry>) -> Batch {
         Batch {
             id: self.id.clone(),
@@ -180,20 +216,72 @@ impl Record {
 
 /// Every record in `folder`, newest first. One that cannot be read is left where it is.
 pub(super) fn load_all(folder: &Path) -> Vec<Record> {
-    let Ok(files) = fs::read_dir(sys::real(folder)) else {
-        return Vec::new();
-    };
-    let mut records: Vec<Record> = files
+    load_each(folder).0
+}
+
+/// [`load_all`], and the files that cannot be read.
+pub(super) fn load_each(folder: &Path) -> (Vec<Record>, Vec<PathBuf>) {
+    let mut records: Vec<Record> = Vec::new();
+    let mut unreadable = Vec::new();
+    for file in fs::read_dir(sys::real(folder))
+        .into_iter()
         .flatten()
-        .map(|file| file.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "json")
-        })
-        .filter_map(|path| serde_json::from_slice(&disk::read_whole(&path).ok()?).ok())
-        .collect();
+        .flatten()
+    {
+        let path = folder.join(file.file_name());
+        if path.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
+        let text = disk::read_whole(&path).ok();
+        match text.and_then(|text| serde_json::from_slice(&text).ok()) {
+            Some(record) => records.push(record),
+            // Unless another window removed it just now.
+            None if disk::is_there(&path) => unreadable.push(path),
+            None => {}
+        }
+    }
     records.sort_by_key(|record| std::cmp::Reverse((record.order, record.when_ms)));
-    records
+    unreadable.sort_unstable();
+    (records, unreadable)
+}
+
+/// Which file is a copy of a kept one that is no longer in its place.
+pub(super) struct Copies<'a>(HashMap<String, Vec<&'a Path>>);
+
+impl<'a> Copies<'a> {
+    pub fn of(records: &'a [Record]) -> Self {
+        let mut led: HashMap<_, Vec<_>> = HashMap::new();
+        for record in records {
+            let names = record.renames.iter().map(|name| (&name.from, &name.to));
+            let moves = record
+                .entries
+                .iter()
+                .map(|item| (&item.original, &item.kept));
+            for (from, to) in names.chain(moves) {
+                led.entry(paths::key(from)).or_default().push(to.as_path());
+            }
+        }
+        Self(led)
+    }
+
+    /// Whether the kept file `path` is there, or was renamed or cleaned up
+    /// later and has a copy that is.
+    pub fn is_there(&self, path: &Path) -> bool {
+        let mut tried = HashSet::new();
+        let mut left = vec![path];
+        while let Some(path) = left.pop() {
+            let key = paths::key(path);
+            if tried.contains(&key) {
+                continue;
+            }
+            if disk::plain_file(path).is_some_and(|file| file.len() > 0) {
+                return true;
+            }
+            left.extend(self.0.get(&key).into_iter().flatten());
+            tried.insert(key);
+        }
+        false
+    }
 }
 
 /// The entries of each record whose file is in the trash folder. When two

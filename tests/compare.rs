@@ -223,7 +223,8 @@ fn a_group_with_files_in_the_trash_folder_cannot_change() {
     app.press("All groups").unwrap();
     app.press("Move 10 files").unwrap();
     app.wait_for("Undo").unwrap();
-    app.press("Compare the copies of IMG_4410 (1).HEIC").unwrap();
+    app.press("Compare the copies of IMG_4410 (1).HEIC")
+        .unwrap();
     app.wait_for("Copies from here are in the trash folder. Restore them there to choose again.")
         .unwrap();
     assert!(!app.screen().enabled(&radio("IMG_4410.jpg")).unwrap());

@@ -261,6 +261,9 @@ fn kinds(store: Store) -> impl IntoElement {
             .flex_1()
             .min_w(px(0.0))
             .gap(px(10.0))
+            // Else "Live Photo clips, checked" sounds like the opposite.
+            .role(AccessibilityRole::Group)
+            .label(label)
             .child(heading(label).type_subheading())
     };
     let needs_ffmpeg = move || {

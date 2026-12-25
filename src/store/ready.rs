@@ -11,6 +11,7 @@ use dupe_core::trash::{PlaceProblem, TrashPlace};
 use nsh_core::{element::desktop::current_window, prelude::*};
 
 use super::Store;
+use crate::format;
 
 /// The name a trash folder starts with.
 const TRASH_NAME: &str = "!trash";
@@ -54,6 +55,18 @@ pub fn look_at_folder(folder: &Path) -> Result<(), FolderProblem> {
     }
 }
 
+/// How long the settings stay as they are before the folder is searched for
+/// photos: not at each letter of a name.
+const TYPED: Duration = Duration::from_millis(400);
+
+/// Photos of the user's own in what is to be the trash folder of `place`.
+#[derive(Clone, PartialEq)]
+struct Hidden {
+    folder: PathBuf,
+    place: TrashPlace,
+    photos: PathBuf,
+}
+
 /// What the disk last said, and about what.
 #[derive(Clone, PartialEq)]
 struct Seen {
@@ -67,6 +80,7 @@ struct Seen {
 pub(super) struct Ready {
     seen: Signal<Option<Seen>>,
     slow: Signal<bool>,
+    hidden: Signal<Option<Hidden>>,
     /// Counts the looks at the disk, and which of them answered last.
     asked: Stored<u64>,
     answered: Stored<u64>,
@@ -81,6 +95,7 @@ impl Ready {
         Self {
             seen: signal(None),
             slow: signal(false),
+            hidden: signal(None),
             asked: stored(0),
             answered: stored(0),
             typed: signal(None),
@@ -121,6 +136,24 @@ impl Store {
                 .as_ref()
                 .filter(|seen| seen.folder == folder && seen.place == place)?;
             Some(seen.place_problem?.to_string().into())
+        })
+    }
+
+    /// What scans leave out besides duplicates while the trash place is as
+    /// set: photos the user has there already.
+    pub fn hidden_photos(&self) -> Option<SharedString> {
+        let place = self.settings.with(|s| s.trash.clone());
+        let folder = self.folder.get();
+        self.ready.hidden.with(|hidden| {
+            let hidden = hidden.as_ref();
+            let hidden = hidden.filter(|h| h.folder == folder && h.place == place)?;
+            Some(
+                format!(
+                    "{} already has photos or videos of yours. They won’t be scanned while it is the trash folder.",
+                    format::path(&hidden.photos)
+                )
+                .into(),
+            )
         })
     }
 
@@ -233,6 +266,28 @@ impl Store {
                     ready.slow.set(false);
                 }),
                 Err(error) => log::error!("the folder could not be looked at: {error}"),
+            }
+        });
+        // By itself, as it can take longer and holds nothing up.
+        self.task(async move {
+            timer(TYPED).await;
+            if ready.asked.get() != asked {
+                return;
+            }
+            let engine = this.engine();
+            let folder = this.folder.get_untracked();
+            let place = this.settings.with_untracked(|s| s.trash.clone());
+            let hidden = blocking(move || {
+                let photos = engine.hidden_photos(&folder, &place)?;
+                Some(Hidden {
+                    folder,
+                    place,
+                    photos,
+                })
+            })
+            .await;
+            if ready.asked.get() == asked {
+                ready.hidden.set(hidden.ok().flatten());
             }
         });
         self.task(async move {

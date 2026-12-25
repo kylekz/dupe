@@ -36,7 +36,7 @@ use dupe_core::{
     rules::DecidedBy,
     session::Snapshot,
     settings::FolderSettings,
-    trash::{Batch, TrashPlace, Trouble},
+    trash::{Batch, TrashPlace, Trouble, Unlisted},
 };
 use nsh_core::{element::desktop::WindowRef, prelude::*, time::Instant};
 
@@ -74,15 +74,16 @@ pub enum Filter {
     All,
     NeedsPick,
     Identical,
-    /// Resized or re-saved, and similar shots.
     Resaved,
     Videos,
+    /// Similar shots, which are not copies. Offered only when there are any.
+    Similar,
     /// With a file the last clean-up could not move. Offered only when there are any.
     NotMoved,
 }
 
 impl Filter {
-    /// The ones always offered.
+    /// The ones always offered. The others follow them when there is something in them.
     pub const ALL: [Self; 5] = [
         Self::All,
         Self::NeedsPick,
@@ -91,6 +92,8 @@ impl Filter {
         Self::Videos,
     ];
 
+    pub const SOMETIMES: [Self; 2] = [Self::Similar, Self::NotMoved];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::All => "All",
@@ -98,6 +101,7 @@ impl Filter {
             Self::Identical => "Identical",
             Self::Resaved => "Resized or re-saved",
             Self::Videos => "Videos",
+            Self::Similar => "Similar shots",
             Self::NotMoved => "Not moved",
         }
     }
@@ -217,6 +221,7 @@ pub struct Store {
     moving: Signal<Option<Work>>,
     moved: Signal<Option<Shared<Moved>>>,
     batches: Signal<Shared<Vec<Batch>>>,
+    unlisted: Signal<Shared<Unlisted>>,
     restoring: Signal<Option<Work>>,
     returned: Signal<Shared<Vec<Returned>>>,
     asking: Signal<bool>,
@@ -274,6 +279,7 @@ impl Store {
             moving: signal(None),
             moved: signal(None),
             batches: signal(Shared::default()),
+            unlisted: signal(Shared::default()),
             restoring: signal(None),
             returned: signal(Shared::default()),
             asking: signal(false),
@@ -399,20 +405,5 @@ pub fn place_label(root: &Path, place: &TrashPlace) -> SharedString {
         TrashPlace::InScanned { name } => format::path(&root.join(name)).into(),
         TrashPlace::NextToFile { name } => format!("{name} next to each file").into(),
         TrashPlace::Folder { path } => format::path(path).into(),
-    }
-}
-
-/// Why a file did not move, and what to do.
-pub fn reason(trouble: &Trouble) -> SharedString {
-    match trouble {
-        Trouble::InUse => "Another program has it open. Close it there and try again.".into(),
-        Trouble::Changed => "It changed since the scan. Scan again to include it.".into(),
-        Trouble::KeptMissing => "The copy to keep is no longer there, so this one stayed.".into(),
-        Trouble::KeptChanged => {
-            "The copy to keep has changed since the scan, so this one stayed. Scan again.".into()
-        }
-        Trouble::NoPermission => "You don’t have permission to move it.".into(),
-        Trouble::DiskFull => "The drive of the trash folder is full.".into(),
-        Trouble::Other(what) => what.clone().into(),
     }
 }

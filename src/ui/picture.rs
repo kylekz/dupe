@@ -25,9 +25,6 @@ pub struct ThumbProps {
     /// back while the pointer is on the `group` around it.
     #[prop(default)]
     pub dimmed: Prop<bool>,
-    /// Shows all of the picture instead of filling the box with it.
-    #[prop(default)]
-    pub contain: Prop<bool>,
 }
 
 /// A picture with rounded corners. Give it a size, and its labels
@@ -53,13 +50,7 @@ pub fn Thumb(props: ThumbProps, _cx: Scope<NoEvent>) -> impl IntoElement {
                         nsh_core::element::ImageSrc::from(shown.get().unwrap_or_default())
                     })
                     .size_full()
-                    .object_fit(move || {
-                        if props.contain.get() {
-                            ResizeMode::Contain
-                        } else {
-                            ResizeMode::Cover
-                        }
-                    })
+                    .object_fit(ResizeMode::Cover)
                     .fade_duration(move || if reduce_motion() { 0.0 } else { INSTANT })
                     .on_error(move |_: &str| broken.set(given.get_untracked()))
                     .style_with(move |s| {

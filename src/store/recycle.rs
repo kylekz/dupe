@@ -7,7 +7,10 @@
 //! Windows this uses the shell's own operation with its warning on, and does
 //! not hand it a file that it would delete without having a bin to ask about.
 
-use std::path::PathBuf;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use nsh_core::prelude::*;
 
@@ -18,6 +21,22 @@ pub struct Sent {
     pub gone: Vec<PathBuf>,
     /// Still there, and why.
     pub stayed: Vec<(PathBuf, SharedString)>,
+}
+
+/// Whether `file` is certainly not there any more. "Not found" is also what
+/// Windows says of a whole drive that was unplugged, or a share that is away:
+/// so some folder above it must be there, and be a real one.
+fn is_gone(file: &Path) -> bool {
+    let is_missing = |path: &&Path| {
+        fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    };
+    match file.ancestors().find(|path| !is_missing(path)) {
+        Some(folder) if folder != file => fs::symlink_metadata(folder).is_ok_and(|found| {
+            // Else it is a link, or a drive mounted in a folder.
+            found.is_dir() || fs::read_dir(folder).is_ok()
+        }),
+        _ => false,
+    }
 }
 
 /// Sends `files` to the Recycle Bin. Windows shows its own progress and asks
@@ -32,7 +51,7 @@ pub async fn send(files: Vec<PathBuf>, on_done: impl Fn(usize)) -> Sent {
     on_done(total);
     sent.unwrap_or_else(|error| {
         log::error!("the Recycle Bin: {error}");
-        let left = files.into_iter().filter(|file| shell::is_there(file));
+        let left = files.into_iter().filter(|file| !is_gone(file));
         Sent {
             stayed: left.map(|file| (file, shell::NOT_SENT.into())).collect(),
             ..Sent::default()
@@ -48,6 +67,8 @@ pub async fn send(files: Vec<PathBuf>, on_done: impl Fn(usize)) -> Sent {
     for (done, file) in files.into_iter().enumerate() {
         match move_to_trash(file.clone()).await {
             Ok(_) => sent.gone.push(file),
+            // Someone was quicker.
+            Err(_) if is_gone(&file) => sent.gone.push(file),
             Err(error) => {
                 log::error!("{}: {error}", file.display());
                 let why = "The system would not take it. It may be on a drive without a trash.";
@@ -57,6 +78,34 @@ pub async fn send(files: Vec<PathBuf>, on_done: impl Fn(usize)) -> Sent {
         on_done(done + 1);
     }
     sent
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_is_certainly_gone_counts_as_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let trash = dir.path().join("!trash");
+        fs::create_dir(&trash).unwrap();
+        let file = trash.join("a.jpg");
+        fs::write(&file, "a picture").unwrap();
+        assert!(!is_gone(&file));
+        fs::remove_file(&file).unwrap();
+        assert!(is_gone(&file));
+        // Someone deleted the whole trash folder.
+        fs::remove_dir(&trash).unwrap();
+        assert!(is_gone(&file));
+        // The folder is a link to a drive that is away.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("drive"), &trash).unwrap();
+            assert!(!is_gone(&file));
+            fs::create_dir(dir.path().join("drive")).unwrap();
+            assert!(is_gone(&file));
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -95,13 +144,15 @@ mod shell {
         w,
     };
 
-    use super::Sent;
+    use super::{Sent, is_gone};
 
     pub const NOT_SENT: &str = "Windows did not send it to the Recycle Bin.";
-    const NO_BIN: &str = "This drive has no Recycle Bin, so Windows would delete it for good. Delete it there yourself if you are sure.";
-    const BIN_OFF: &str = "The Recycle Bin is turned off for this drive, so Windows would delete it for good. Delete it there yourself if you are sure.";
-    const PATH: &str = "The Recycle Bin can’t take a path this long. Put the file back, or delete it there yourself.";
-    const NAME: &str = "The Recycle Bin can’t take a file with this name. Put the file back, or delete it there yourself.";
+    const NO_BIN: &str = "This drive has no Recycle Bin, so Windows would delete it for good. Delete it yourself in File Explorer if you are sure.";
+    const BIN_OFF: &str = "The Recycle Bin is turned off for this drive, so Windows would delete it for good. Delete it yourself in File Explorer if you are sure.";
+    const PATH: &str = "The Recycle Bin can’t take a path this long. Restore the file, or delete it yourself in File Explorer.";
+    const NAME: &str = "The Recycle Bin can’t take a file with this name. Restore the file, or delete it yourself in File Explorer.";
+    const AWAY: &str = "Dupe can’t reach it now. Its drive may not be connected.";
+    const OTHER: &str = "Something else has its name now, so Dupe left that alone.";
 
     /// The app's window, when it is the one in front. A number, to go to another thread.
     pub fn window_in_front() -> isize {
@@ -118,22 +169,17 @@ mod shell {
         }
     }
 
-    pub fn is_there(file: &Path) -> bool {
-        // Only a clear answer counts as gone.
-        !matches!(std::fs::symlink_metadata(file), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-    }
-
     pub fn send(files: Vec<PathBuf>, owner: isize) -> Sent {
         let mut sent = Sent::default();
         let mut bins = HashMap::new();
         let mut asked = Vec::new();
         let mut list = Vec::new();
         for file in files {
-            if !is_there(&file) {
+            if is_gone(&file) {
                 sent.gone.push(file);
                 continue;
             }
-            match shell_path(&file) {
+            match plain_file(&file).and_then(|()| shell_path(&file)) {
                 Ok(path) => {
                     let why = *(bins.entry(volume(&path))).or_insert_with_key(|v| no_bin(v));
                     match why {
@@ -156,14 +202,25 @@ mod shell {
                 Err(_) => log::error!("the Recycle Bin: its thread ended early"),
             }
         }
+        // The disk knows best. What Windows answers is about the whole, and 0
+        // even when the user stopped it halfway.
         for file in asked {
-            if is_there(&file) {
-                sent.stayed.push((file, SharedString::from(NOT_SENT)));
-            } else {
+            if is_gone(&file) {
                 sent.gone.push(file);
+            } else {
+                sent.stayed.push((file, SharedString::from(NOT_SENT)));
             }
         }
         sent
+    }
+
+    /// The shell would take a folder that has the file's name now, with all that is in it.
+    fn plain_file(file: &Path) -> Result<(), &'static str> {
+        match std::fs::symlink_metadata(file) {
+            Ok(found) if found.is_file() => Ok(()),
+            Ok(_) => Err(OTHER),
+            Err(_) => Err(AWAY),
+        }
     }
 
     /// Hands `list` (paths that each end in a zero) to the shell in one go, so
@@ -372,8 +429,34 @@ mod shell {
             assert_eq!(sent.stayed, []);
             assert_eq!(sent.gone.len(), 3);
             assert_eq!(in_the_bin() - before, 2);
-            assert!(!is_there(&files[0]) && !is_there(&files[1]));
-            assert!(is_there(&files[3]));
+            assert!(is_gone(&files[0]) && is_gone(&files[1]));
+            assert!(files[3].exists());
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[test]
+        fn a_file_on_a_drive_that_went_away_is_still_there() {
+            let letters = (b'D'..=b'Y').map(|letter| format!(r"{}:\", letter as char));
+            let away = letters
+                .rev()
+                .find(|root| !Path::new(root).exists())
+                .unwrap();
+            let file = Path::new(&away).join("!trash").join("a.jpg");
+            let sent = send(vec![file.clone()], 0);
+            assert_eq!(sent.gone, Vec::<PathBuf>::new());
+            assert_eq!(sent.stayed.len(), 1);
+            assert_eq!(sent.stayed[0].0, file);
+        }
+
+        #[test]
+        fn a_folder_that_has_the_files_name_now_is_left_alone() {
+            let dir = std::env::temp_dir().join(format!("dupe-folder-{}", std::process::id()));
+            let album = dir.join("a.jpg");
+            std::fs::create_dir_all(&album).unwrap();
+            std::fs::write(album.join("own.jpg"), "a picture").unwrap();
+            let sent = send(vec![album.clone()], 0);
+            assert!(album.join("own.jpg").exists());
+            assert_eq!(sent.stayed.len(), 1);
             std::fs::remove_dir_all(&dir).unwrap();
         }
 

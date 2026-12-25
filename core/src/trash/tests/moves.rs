@@ -736,7 +736,7 @@ fn a_kept_file_takes_the_plain_name_and_gives_it_back() {
     assert_eq!(world.files()["photo.jpg"], "the larger one");
     assert_eq!(world.journal().batches(), std::slice::from_ref(&batch));
 
-    // Only the name that is needed is given back.
+    // The other kept file keeps its new name while its copy is gone.
     let report = world
         .journal()
         .restore(&batch.id, &trashed(&batch)[..1])
@@ -752,9 +752,46 @@ fn a_kept_file_takes_the_plain_name_and_gives_it_back() {
 
     let report = world.journal().restore(&batch.id, &trashed(&left)).unwrap();
     assert_eq!(report.failed, []);
-    let mut before = before;
-    let png = before.remove("holiday - Copy.png").unwrap();
-    before.insert("holiday.png".into(), png);
+    let own = Renamed {
+        from: other.with_file_name("holiday.png"),
+        to: other,
+    };
+    assert_eq!(report.own_names, [own]);
+    assert_eq!(world.files(), before, "all is as it was");
+}
+
+#[test]
+fn a_kept_file_has_its_own_name_again_only_when_all_its_copies_are_back() {
+    let world = World::new();
+    let kept = world.write("Camera/a (1).heic", "the original");
+    let copies = [world.write("x/a.jpg", "one"), world.write("y/a.jpg", "two")];
+    let before = world.files();
+    let moves = copies.each_ref().map(|copy| ask(copy, &kept));
+    let renames = [rename(&kept, "a.heic")];
+    let (batch, _) = world.run_all(&in_scanned(), &moves, &renames);
+    let all = trashed(&batch);
+
+    let first = world.journal().restore(&batch.id, &all[..1]).unwrap();
+    assert_eq!((first.failed, first.own_names), (vec![], vec![]));
+    assert!(world.files().contains_key("Camera/a.heic"));
+
+    // Something else took the name meanwhile: the kept file is safe as it is.
+    let taken = world.write("Camera/a (1).heic", "another picture");
+    let second = world.journal().restore(&batch.id, &all[1..]).unwrap();
+    assert_eq!((second.failed, second.own_names), (vec![], vec![]));
+    assert_eq!(world.files()["Camera/a.heic"], "the original");
+    assert_eq!(world.files()["Camera/a (1).heic"], "another picture");
+
+    // Done again without that, the folder is as it was.
+    fs::remove_file(taken).unwrap();
+    fs::rename(world.root.path().join("Camera/a.heic"), &kept).unwrap();
+    assert_eq!(world.files(), before);
+    let (batch, _) = world.run_all(&in_scanned(), &moves, &renames);
+    let report = world
+        .journal()
+        .restore(&batch.id, &trashed(&batch))
+        .unwrap();
+    assert_eq!((report.failed.len(), report.own_names.len()), (0, 1));
     assert_eq!(world.files(), before);
 }
 

@@ -45,7 +45,7 @@ pub fn Gallery() -> impl IntoElement {
                         .items_center()
                         .gap(px(10.0))
                         .child(text("in 10 duplicates, going to ~/Pictures/!trash").semibold())
-                        .child(place_popover()),
+                        .child(place_popover(signal(false))),
                     "The footer, with a popover",
                 ))
                 .child(
@@ -72,7 +72,6 @@ fn buttons() -> impl IntoElement {
     let variants = [
         ButtonVariant::Primary,
         ButtonVariant::Outline,
-        ButtonVariant::Ghost,
         ButtonVariant::Strip,
         ButtonVariant::StripGhost,
     ];
@@ -143,8 +142,6 @@ fn choices() -> impl IntoElement {
             row()
                 .child(switch().label("On").checked(on).on_change(flip(on)))
                 .child(switch().label("Off").checked(false))
-                .child(switch().label("On, disabled").checked(true).disabled(true))
-                .child(switch().label("Off, disabled").disabled(true))
                 .child(
                     checkbox()
                         .label("Checked")
@@ -192,7 +189,6 @@ fn choices() -> impl IntoElement {
                         segment()
                             .label(label)
                             .count(8 - 2 * at as u32)
-                            .disabled(at == 3)
                             .selected(move || filter.get() == at)
                             .on_select(move || filter.set(at))
                     })
@@ -237,7 +233,7 @@ fn fields() -> impl IntoElement {
                     text_input()
                         .label("Folder name")
                         .value(name)
-                        .error(move || store.name_problem(&name.get()))
+                        .wrong(move || store.name_problem(&name.get()).is_some())
                         .on_change(move |next: &String| name.set(next.clone().into()))
                         .w(px(200.0)),
                 )
@@ -245,13 +241,6 @@ fn fields() -> impl IntoElement {
                     text_input()
                         .label("Empty")
                         .placeholder("A placeholder")
-                        .w(px(200.0)),
-                )
-                .child(
-                    text_input()
-                        .label("Disabled")
-                        .value("Disabled")
-                        .disabled(true)
                         .w(px(200.0)),
                 )
                 .child(

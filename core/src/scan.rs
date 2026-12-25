@@ -60,8 +60,9 @@ pub fn list_media(options: &ScanOptions, progress: &Progress) -> io::Result<List
     let walk = Walk::new(options, progress);
     let mut listing = Listing::default();
     if walk.root_is_trash() {
-        return Err(io::Error::other(
-            "This is a trash folder of dupe. Its files are copies already, so they are not scanned.",
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "This is a trash folder of Dupe. Its files are copies already, so they are not scanned.",
         ));
     }
 

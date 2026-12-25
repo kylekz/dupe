@@ -22,7 +22,7 @@ use dupe_core::{
     thumbs,
     trash::{
         self, Batch, Journal, MoveRequest, NameProblem, PlaceProblem, RenameRequest, Report,
-        TrashPlace,
+        TrashPlace, Unlisted,
     },
     video::Ffmpeg,
 };
@@ -56,6 +56,9 @@ pub trait Engine: Send + Sync {
     /// Quick: called on the UI's thread.
     fn destination(&self, root: &Path, place: &TrashPlace, rel: &Path) -> PathBuf;
     fn trash_folders(&self, root: &Path) -> Vec<PathBuf>;
+    /// The folder with the person's own photos that scans of `root` leave out
+    /// while duplicates go to `place`.
+    fn hidden_photos(&self, root: &Path, place: &TrashPlace) -> Option<PathBuf>;
     fn execute(
         &self,
         root: &Path,
@@ -65,6 +68,10 @@ pub trait Engine: Send + Sync {
         on_file: &mut dyn FnMut(usize),
     ) -> io::Result<(Batch, Report)>;
     fn batches(&self) -> Vec<Batch>;
+    /// What [`batches`](Self::batches) cannot show.
+    fn unlisted(&self) -> Unlisted;
+    /// Files in the trash folders whose kept copy is gone: each may be the last one.
+    fn last_copies(&self) -> Vec<PathBuf>;
     fn restore(&self, batch: &str, trashed: &[PathBuf]) -> io::Result<Report>;
     fn forget(&self, batch: &str, trashed: &[PathBuf]) -> io::Result<()>;
 
@@ -91,6 +98,9 @@ struct Remembered {
     /// Changes that are not on disk yet: what could not be saved is tried
     /// again with the next change.
     unsaved: Vec<(PathBuf, FolderSettings)>,
+    /// Another program had the file when it was read: `settings` are not what
+    /// is in it.
+    unread: bool,
 }
 
 /// Which paths exist, asked again for every change of a rule.
@@ -105,14 +115,12 @@ impl CoreEngine {
     /// `data` and `cache` are nsh's folders for the app.
     pub fn new(data: Option<PathBuf>, cache: Option<PathBuf>) -> Self {
         let settings_file = data.as_ref().map(|dir| dir.join("settings.json"));
-        let settings = settings_file
-            .as_deref()
-            .map(Settings::load)
-            .unwrap_or_default();
+        let read = settings_file.as_deref().map(Settings::try_load);
         Self {
             settings_file,
             remembered: Mutex::new(Remembered {
-                settings,
+                unread: matches!(read, Some(Err(_))),
+                settings: read.and_then(Result::ok).unwrap_or_default(),
                 unsaved: Vec::new(),
             }),
             journal: data.map(|dir| dir.join("moves")),
@@ -133,6 +141,31 @@ impl CoreEngine {
 
     fn remembered(&self) -> MutexGuard<'_, Remembered> {
         self.remembered.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Reads the settings again when that did not work before. What this
+    /// window saves was changed without having seen them, so a copy stays.
+    fn read_again(&self) {
+        let Some(file) = &self.settings_file else {
+            return;
+        };
+        if !self.remembered().unread {
+            return;
+        }
+        let Ok(mut settings) = Settings::try_load(file) else {
+            return;
+        };
+        if settings != Settings::default() {
+            Settings::keep_copy(file);
+        }
+        let mut remembered = self.remembered();
+        (remembered.unsaved).retain(|(folder, changed)| !is_old_news(&settings, folder, changed));
+        for (folder, changed) in &remembered.unsaved {
+            settings.set(folder, changed.clone());
+            settings.last_folder = Some(folder.clone());
+        }
+        remembered.settings = settings;
+        remembered.unread = false;
     }
 
     fn seen(&self) -> MutexGuard<'_, Seen> {
@@ -161,6 +194,11 @@ impl CoreEngine {
     }
 }
 
+/// The defaults that stood in while `read` could not be read, and not a change.
+fn is_old_news(read: &Settings, folder: &Path, changed: &FolderSettings) -> bool {
+    read.knows(folder) && *changed == FolderSettings::default()
+}
+
 /// Waits for its turn among windows that write the same file. A drive that
 /// cannot lock, or a window that hangs, is no reason not to save.
 fn turn(lock: &Path) -> Option<fs::File> {
@@ -182,10 +220,18 @@ impl Engine for CoreEngine {
     }
 
     fn settings_of(&self, folder: &Path) -> FolderSettings {
+        self.read_again();
         self.remembered().settings.of(folder)
     }
 
     fn remember(&self, folder: &Path, settings: &FolderSettings) -> io::Result<()> {
+        if self.remembered().unread {
+            self.read_again();
+            let remembered = self.remembered();
+            if !remembered.unread && is_old_news(&remembered.settings, folder, settings) {
+                return Ok(());
+            }
+        }
         let unsaved = {
             let mut remembered = self.remembered();
             remembered.settings.set(folder, settings.clone());
@@ -204,7 +250,9 @@ impl Engine for CoreEngine {
         // Only what changed here is written: another window may have saved
         // other folders since this one read the file.
         let _turn = turn(&file.with_extension("lock"));
-        let mut all = Settings::load(file);
+        // Not over a file that another program holds: this window's changes
+        // wait for the next time.
+        let mut all = Settings::try_load(file)?;
         if all == Settings::default() {
             // Gone or damaged: this window still knows what it said.
             all = self.remembered().settings.clone();
@@ -258,6 +306,10 @@ impl Engine for CoreEngine {
             .unwrap_or_default()
     }
 
+    fn hidden_photos(&self, root: &Path, place: &TrashPlace) -> Option<PathBuf> {
+        self.journal().ok()?.hidden_photos(root, place)
+    }
+
     fn execute(
         &self,
         root: &Path,
@@ -278,6 +330,18 @@ impl Engine for CoreEngine {
                 Vec::new()
             }
         }
+    }
+
+    fn unlisted(&self) -> Unlisted {
+        self.journal()
+            .map(|journal| journal.unlisted())
+            .unwrap_or_default()
+    }
+
+    fn last_copies(&self) -> Vec<PathBuf> {
+        self.journal()
+            .map(|journal| journal.last_copies())
+            .unwrap_or_default()
     }
 
     fn restore(&self, batch: &str, trashed: &[PathBuf]) -> io::Result<Report> {
@@ -306,7 +370,7 @@ impl Engine for CoreEngine {
             modified_ms,
             // A video's picture is from a moment in it, so its length matters.
             // This also turns down a file that is only in the cloud by now.
-            info: probe(path, format).ok()?,
+            info: probe(path).ok()?,
         };
         fs::create_dir_all(&self.previews).ok()?;
         let ffmpeg = self.ffmpeg.get_or_init(Ffmpeg::find).as_ref();

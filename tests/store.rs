@@ -24,7 +24,9 @@ use dupe_core::{
     scan::ScanOptions,
     session::{Progress, ScanError},
     settings::FolderSettings,
-    trash::{Batch, MoveRequest, NameProblem, PlaceProblem, RenameRequest, Report, TrashPlace},
+    trash::{
+        Batch, MoveRequest, NameProblem, PlaceProblem, RenameRequest, Report, TrashPlace, Unlisted,
+    },
 };
 use nsh_core::{
     element::{
@@ -185,8 +187,10 @@ impl Engine for TestEngine {
         false
     }
 
-    fn scan(&self, options: &ScanOptions, _: &Progress) -> Result<ScanReport, ScanError> {
+    fn scan(&self, options: &ScanOptions, progress: &Progress) -> Result<ScanReport, ScanError> {
         self.may_fail("scan");
+        // The engine turns a trash folder down.
+        dupe_core::scan::list_media(options, progress).map_err(ScanError::Root)?;
         let report = scan(options).map_err(ScanError::Root);
         self.scans.pass();
         report
@@ -211,6 +215,18 @@ impl Engine for TestEngine {
 
     fn trash_folders(&self, root: &Path) -> Vec<PathBuf> {
         self.core.trash_folders(root)
+    }
+
+    fn hidden_photos(&self, root: &Path, place: &TrashPlace) -> Option<PathBuf> {
+        self.core.hidden_photos(root, place)
+    }
+
+    fn unlisted(&self) -> Unlisted {
+        self.core.unlisted()
+    }
+
+    fn last_copies(&self) -> Vec<PathBuf> {
+        self.core.last_copies()
     }
 
     fn execute(
@@ -305,6 +321,7 @@ where
     let mut config = EngineConfig::new(Root::of::<Stage>());
     config.environment.os = Os::Windows;
     config.environment.idiom = Idiom::Desktop;
+    config.environment.file_requests = true;
     config.context = config.context.with(Play {
         engine: engine.clone(),
         script: Mutex::new(Some(Box::new(|store| Box::pin(script(store))))),
@@ -318,12 +335,31 @@ fn play<F>(engine: &Arc<TestEngine>, script: impl FnOnce(Store) -> F + Send + 's
 where
     F: Future<Output = ()> + 'static,
 {
+    play_and_confirm(engine, || {}, script);
+}
+
+/// [`play`], and says yes to every question after `meanwhile`.
+fn play_and_confirm<F>(
+    engine: &Arc<TestEngine>,
+    meanwhile: impl Fn(),
+    script: impl FnOnce(Store) -> F + Send + 'static,
+) -> Headless
+where
+    F: Future<Output = ()> + 'static,
+{
     let (mut app, ending) = start(engine, script);
+    app.answer_dialogs_myself();
     let started = Instant::now();
     loop {
+        if let Some(asked) = app.pending_dialog() {
+            let yes = asked.buttons.last().expect("it can be answered");
+            let yes = nsh_testing::DialogAnswer::Press(yes.text.to_string());
+            meanwhile();
+            app.answer_dialog(yes).unwrap();
+        }
         if let Ok(well) = ending.try_recv() {
             assert!(well, "a check in the script failed: see above");
-            return;
+            return app;
         }
         assert!(
             started.elapsed() < Duration::from_secs(30),
@@ -605,29 +641,29 @@ fn an_old_scan_that_ends_late_says_nothing() {
 // --- Undo -------------------------------------------------------------------
 
 #[test]
-fn undo_knows_that_a_kept_file_still_has_its_new_name() {
-    let photos = Photos::new(&[("a (1).jpg", "one"), ("b.jpg", "one")]);
+fn undo_follows_a_kept_file_back_to_its_own_name() {
+    let photos = Photos::new(&[("a (1).jpg", "one"), ("x/a.jpg", "one"), ("y/a.jpg", "one")]);
     let root = photos.root("A");
     play(&photos.engine, move |store| async move {
-        reviewed(store, root).await;
-        let (kept, other) = (file(store, "a (1).jpg"), file(store, "b.jpg"));
+        reviewed(store, root.clone()).await;
+        let kept = file(store, "a (1).jpg");
+        let place = || untracked(|| store.path_of(kept)).unwrap();
         store.pick(0, vec![kept]);
         until("the plan", || store.is_planned()).await;
-        moved(store).await;
-        store.undo();
-        restored(store).await;
-        for id in [kept, other] {
-            let path = untracked(|| store.path_of(id)).unwrap();
-            assert!(path.is_file(), "{} is not there", path.display());
+        // Twice, as a file looked for under the wrong name would not move again.
+        for _ in 0..2 {
+            moved(store).await;
+            let clean_up = untracked(|| store.moved()).unwrap();
+            assert_eq!((clean_up.files, &*clean_up.failed), (2, &[][..]));
+            assert_eq!(place(), root.join("a.jpg"));
+            assert!(place().is_file());
+            store.undo();
+            restored(store).await;
+            assert_eq!(place(), root.join("a (1).jpg"));
+            assert!(place().is_file());
+            let tidied = Some("a.jpg".into());
+            assert_eq!(fate(store, "a (1).jpg"), Fate::Keep { rename: tidied });
         }
-        // The other way around, with the file under its new name.
-        store.pick(0, vec![other]);
-        until("the plan", || store.is_planned()).await;
-        moved(store).await;
-        assert_eq!(fate(store, "a (1).jpg"), Fate::Gone);
-        assert_eq!(fate(store, "b.jpg"), Fate::Keep { rename: None });
-        let moved = untracked(|| store.moved()).unwrap();
-        assert_eq!((moved.files, &*moved.failed), (1, &[][..]));
     });
 }
 
@@ -732,7 +768,122 @@ fn a_file_asked_back_by_itself_is_kept_from_then_on() {
     });
 }
 
+// --- The trash folder -------------------------------------------------------
+
+/// The files that the system was asked to put in its own trash.
+#[cfg(not(windows))]
+fn sent(app: &Headless) -> Vec<String> {
+    use nsh_core::file_dialog::FileRequest;
+    let requests = app.screen().file_requests().iter();
+    let sent = requests.filter_map(|request| match request {
+        FileRequest::MoveToTrash(path) => Some(dupe::format::name(Path::new(path))),
+        _ => None,
+    });
+    sent.collect()
+}
+
+#[test]
+#[cfg(not(windows))]
+fn emptying_leaves_what_may_be_the_last_copy() {
+    let photos = Photos::new(&[
+        ("a.jpg", "one"),
+        ("a (1).jpg", "one"),
+        ("b.jpg", "two"),
+        ("b (1).jpg", "two"),
+    ]);
+    let root = photos.root("A");
+    let app = play_and_confirm(
+        &photos.engine,
+        || {},
+        move |store| async move {
+            reviewed(store, root.clone()).await;
+            by_name(store);
+            until("the plan", || store.is_planned()).await;
+            moved(store).await;
+            // The user threw the kept one away since.
+            fs::remove_file(root.join("a.jpg")).unwrap();
+            until("the record", || store.batches().len() == 1).await;
+            store.empty_trash();
+            until("the end", || !store.returned().is_empty()).await;
+            let returned = untracked(|| store.returned());
+            let [stayed] = &returned[0].stayed[..] else {
+                panic!("{returned:?}");
+            };
+            assert_eq!(stayed.original, root.join("a (1).jpg"));
+            assert!(stayed.why.contains("may be the last one"));
+        },
+    );
+    assert_eq!(sent(&app), ["b (1).jpg"]);
+}
+
+#[test]
+#[cfg(not(windows))]
+fn emptying_sends_nothing_when_the_folder_is_not_what_was_shown() {
+    let photos = Photos::new(&[("a.jpg", "one"), ("a (1).jpg", "one")]);
+    let root = photos.root("A");
+    let trashed = root.join("!trash/a (1).jpg");
+    // Another picture under that name, while the question is open.
+    let meanwhile = || {
+        fs::remove_file(&trashed).unwrap();
+        fs::write(&trashed, "another picture").unwrap();
+    };
+    let app = play_and_confirm(&photos.engine, meanwhile, move |store| async move {
+        reviewed(store, root).await;
+        by_name(store);
+        until("the plan", || store.is_planned()).await;
+        moved(store).await;
+        until("the record", || store.batches().len() == 1).await;
+        store.empty_trash();
+        until("the end", || store.notice().is_some()).await;
+        assert!(notice(store).contains("nothing was sent"));
+        assert!(untracked(|| store.restoring().is_none()));
+        assert_eq!(untracked(|| store.batches().len()), 0);
+    });
+    assert_eq!(sent(&app), Vec::<String>::new());
+}
+
+#[test]
+fn an_album_that_the_trash_folder_would_hide_is_told() {
+    let photos = Photos::new(&[("a.jpg", "one"), ("2019/b.jpg", "two")]);
+    let root = photos.root("A");
+    play(&photos.engine, move |store| async move {
+        store.choose(root);
+        until("the folder", || store.may_scan()).await;
+        store.name_trash("2019");
+        until("the warning", || store.hidden_photos().is_some()).await;
+        let said = untracked(|| store.hidden_photos()).unwrap();
+        assert!(said.contains("2019 already has photos"), "{said}");
+        // It is a warning: the user may want just that.
+        assert!(untracked(|| store.may_scan()));
+        store.name_trash("2020");
+        assert_eq!(untracked(|| store.hidden_photos()), None);
+    });
+}
+
 // --- What is said -----------------------------------------------------------
+
+#[test]
+fn a_trash_folder_is_not_scanned_and_the_app_says_why() {
+    let photos = Photos::new(&[("a.jpg", "one"), ("a (1).jpg", "one")]);
+    let root = photos.root("A");
+    play(&photos.engine, move |store| async move {
+        store.choose(root.clone());
+        store.change(|s| {
+            s.trash = TrashPlace::NextToFile {
+                name: "!trash".into(),
+            }
+        });
+        reviewed(store, root.clone()).await;
+        moved(store).await;
+        store.choose(root.join("!trash"));
+        scanning(store).await;
+        until("the scan's end", || !store.is_scanning()).await;
+        assert_eq!(
+            notice(store),
+            "This is a trash folder of Dupe. Its files are copies already, so they are not scanned."
+        );
+    });
+}
 
 #[test]
 fn a_move_another_window_holds_up_says_so() {
@@ -909,6 +1060,50 @@ fn two_windows_do_not_lose_each_others_settings() {
     assert_eq!(after.settings_of(&a), trash_named("of a"));
     assert_eq!(after.settings_of(&b), trash_named("of b"));
     assert_eq!(after.last_folder(), Some(b));
+}
+
+/// A backup or an antivirus can hold the file for a moment, just as dupe starts.
+#[test]
+#[cfg(windows)]
+fn settings_that_could_not_be_read_are_not_written_over() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let folder = tempfile::tempdir().unwrap();
+    let data = Some(folder.path().to_owned());
+    let (a, b) = (folder.path().join("A"), folder.path().join("B"));
+    let before = CoreEngine::new(data.clone(), None);
+    before.remember(&a, &trash_named("of a")).unwrap();
+    before.remember(&b, &trash_named("of b")).unwrap();
+    let file = folder.path().join("settings.json");
+    let old = fs::read(&file).unwrap();
+    let hold = || {
+        let mut options = fs::File::options();
+        options.read(true).share_mode(0).open(&file).unwrap()
+    };
+
+    let held = hold();
+    let engine = CoreEngine::new(data.clone(), None);
+    assert_eq!(engine.settings_of(&a), FolderSettings::default());
+    assert!(engine.remember(&a, &trash_named("new")).is_err());
+    drop(held);
+    assert_eq!(fs::read(&file).unwrap(), old);
+    // Read when it is let go of, and what was changed meanwhile is kept.
+    assert_eq!(engine.settings_of(&b), trash_named("of b"));
+    assert_eq!(engine.settings_of(&a), trash_named("new"));
+    assert_eq!(
+        fs::read(folder.path().join("settings.json.bad")).unwrap(),
+        old
+    );
+
+    // A scan saves the settings on screen. The defaults that stood in are no change.
+    let held = hold();
+    let engine = CoreEngine::new(data.clone(), None);
+    drop(held);
+    engine.remember(&b, &FolderSettings::default()).unwrap();
+    assert_eq!(
+        CoreEngine::new(data, None).settings_of(&b),
+        trash_named("of b")
+    );
 }
 
 #[test]

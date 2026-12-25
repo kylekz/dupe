@@ -1,7 +1,6 @@
 //! What to compare the copy on the left with, and the zoom.
 
 use dupe_core::FileId;
-use nsh_base as base;
 use nsh_core::prelude::*;
 
 use super::{Shown, facts::Item, wipe::Zoom};
@@ -95,16 +94,11 @@ fn against_menu(
             format::shorten(name, at_most(40.0))
         })
     };
-    popover()
-        .open(move || Some(open.get()))
-        .on_open_change(move |e: &base::PopoverEvent| {
-            if let base::PopoverEvent::OpenChange(next, _) = e {
-                open.set(*next);
-            }
-        })
+    let inside = element_ref();
+    popover(open, inside)
         .trigger(button().label(now).icon(IconName::ChevronDown))
         .child(
-            view().w(px(360.0)).child(
+            popover_panel(inside, "Compare against").w(px(360.0)).child(
                 scroll().max_h(px(400.0)).child(
                     radio_group("Compare against")
                         .gap(px(14.0))

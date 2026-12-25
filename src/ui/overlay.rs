@@ -17,11 +17,19 @@ pub fn overlay_surface(s: StyleRefinement) -> StyleRefinement {
         .shadow_color(shadow())
 }
 
-/// `nsh_base`'s popover in the app's look: give it `.trigger(..)`,
-/// `.child(..)`, and `.open(..)` with `.on_open_change(..)` when the page
-/// closes it itself (a Done button). Escape and a press outside close it.
-pub fn popover() -> base::PopoverElement {
+/// `nsh_base`'s popover in the app's look, over a control that opens it: give
+/// it `.trigger(..)`, and [`popover_panel`] with the same ref as its `.child(..)`.
+/// Escape, a press outside and setting `open` close it.
+pub fn popover(open: Signal<bool>, inside: ElementRef) -> base::PopoverElement {
     base::popover()
+        .open(move || Some(open.get()))
+        .on_open_change(move |e: &base::PopoverEvent| {
+            if let base::PopoverEvent::OpenChange(next, _) = e {
+                open.set(*next);
+            }
+        })
+        // Else Tab would go through the whole page under it first.
+        .on_open(move || inside.focus())
         .offset(px(10.0))
         .margin(px(12.0))
         .align(Align::Start)
@@ -35,6 +43,16 @@ pub fn popover() -> base::PopoverElement {
         })
         .popup_starting_style(|s| s.opacity(0.0).translate_y(px(4.0)))
         .popup_ending_style(|s| s.opacity(0.0).translate_y(px(4.0)))
+}
+
+/// What a [`popover`] shows, called `label` for screen readers. It takes the
+/// keyboard as it opens, and Tab goes on to its first control.
+pub fn popover_panel(inside: ElementRef, label: impl Into<SharedString>) -> View {
+    view()
+        .element_ref(&inside)
+        .focusable(true)
+        .role(AccessibilityRole::Group)
+        .label(label.into())
 }
 
 /// A dialog over the window with a title, a close button and `content`;

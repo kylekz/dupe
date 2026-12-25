@@ -103,6 +103,15 @@ fn Shell() -> impl IntoElement {
     // The review stays as it was, scrolled where it was, while the user
     // compares one group or looks in the trash folder.
     let reviewing = move || page.get() == Page::Review;
+    // Going from one group to the next keeps the comparison and changes its group.
+    let shown = computed(move || match page.get() {
+        Page::Compare(_) => Page::Compare(0),
+        page => page,
+    });
+    let compared = move || match page.get() {
+        Page::Compare(group) => group as u32,
+        _ => 0,
+    };
     let dragging = signal(false);
     provide_context(Dragging(dragging));
     view()
@@ -125,11 +134,11 @@ fn Shell() -> impl IntoElement {
                     .child(pages::review())
             },
         ))
-        .child(dynamic(move || match page.get() {
+        .child(dynamic(move || match shown.get() {
             Page::Start => Some(pages::start().into_element()),
             Page::Scanning => Some(pages::scanning().into_element()),
             Page::Review => None,
-            Page::Compare(group) => Some(pages::compare().group(group as u32).into_element()),
+            Page::Compare(_) => Some(pages::compare().group(compared).into_element()),
             Page::Trash => Some(pages::trash().into_element()),
             #[cfg(debug_assertions)]
             Page::Gallery => Some(pages::gallery().into_element()),

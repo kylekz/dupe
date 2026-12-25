@@ -2,6 +2,17 @@
 
 use std::path::Path;
 
+use chrono::{Local, TimeZone};
+
+/// The system's own trash, in the middle of a sentence.
+pub const SYSTEM_TRASH: &str = if cfg!(windows) {
+    "the Recycle Bin"
+} else if cfg!(target_os = "macos") {
+    "the Trash"
+} else {
+    "the system trash"
+};
+
 /// `1 file`, `10 files`.
 pub fn plural(n: usize, word: &str) -> String {
     let s = if n == 1 { "" } else { "s" };
@@ -64,6 +75,55 @@ pub fn date(ms: i64) -> String {
     ];
     let (y, m, d) = civil(ms.div_euclid(86_400_000));
     format!("{d} {} {y}", MONTHS[m as usize - 1])
+}
+
+/// `ms` on this computer's clock: a file's time is of the world, and people
+/// (and Explorer) read it where they are.
+pub fn local(ms: i64) -> i64 {
+    let offset = Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map_or(0, |time| time.offset().local_minus_utc());
+    ms + i64::from(offset) * 1000
+}
+
+/// `14:20`, or `2:20 PM` on a `twelve`-hour clock, of [`local`] milliseconds.
+pub fn time(local_ms: i64, twelve: bool) -> String {
+    let minutes = local_ms.rem_euclid(86_400_000) / 60_000;
+    let (h, m) = (minutes / 60, minutes % 60);
+    if twelve {
+        let half = if h < 12 { "AM" } else { "PM" };
+        format!("{}:{m:02} {half}", (h + 11) % 12 + 1)
+    } else {
+        format!("{h:02}:{m:02}")
+    }
+}
+
+/// `today at 14:20`, `yesterday at 09:05`, `17 Aug 2024 at 14:20`, of [`local`] milliseconds.
+pub fn moment(local_ms: i64, local_now: i64, twelve: bool) -> String {
+    let day = |ms: i64| ms.div_euclid(86_400_000);
+    let day = match day(local_now) - day(local_ms) {
+        0 => "today".to_owned(),
+        1 => "yesterday".to_owned(),
+        _ => date(local_ms),
+    };
+    format!("{day} at {}", time(local_ms, twelve))
+}
+
+/// `name` at most `most` characters long, with `…` for its middle: the end
+/// is what tells copies apart.
+pub fn shorten(name: &str, most: usize) -> String {
+    let length = name.chars().count();
+    if length <= most {
+        return name.to_owned();
+    }
+    let kept = most.saturating_sub(1);
+    let (start, end) = (kept.div_ceil(2), kept / 2);
+    name.chars()
+        .take(start)
+        .chain(['…'])
+        .chain(name.chars().skip(length - end))
+        .collect()
 }
 
 /// The year, month and day of a day counted from 1970-01-01.
@@ -155,6 +215,29 @@ mod tests {
         assert_eq!(date(1_723_852_800_000), "17 Aug 2024");
         assert_eq!(date(-86_400_000), "31 Dec 1969");
         assert_eq!(date(951_782_400_000), "29 Feb 2000");
+    }
+
+    #[test]
+    fn moments_are_near_or_dated() {
+        const DAY: i64 = 86_400_000;
+        const NOON: i64 = DAY / 2;
+        let now = 19_952 * DAY + NOON;
+        assert_eq!(moment(now + 8_400_000, now, false), "today at 14:20");
+        assert_eq!(moment(now + 8_400_000, now, true), "today at 2:20 PM");
+        assert_eq!(moment(now - DAY, now, true), "yesterday at 12:00 PM");
+        assert_eq!(moment(now - NOON - 1, now, false), "yesterday at 23:59");
+        assert_eq!(moment(now - NOON, now, true), "today at 12:00 AM");
+        assert_eq!(moment(now - 9 * DAY, now, false), "8 Aug 2024 at 12:00");
+    }
+
+    #[test]
+    fn long_names_lose_their_middle() {
+        assert_eq!(shorten("IMG_4410.jpg", 12), "IMG_4410.jpg");
+        assert_eq!(
+            shorten("Screenshot 2024-08-17 at 14.20.31 (1).png", 20),
+            "Screenshot…1 (1).png"
+        );
+        assert_eq!(shorten("été à la plage.jpg", 9).chars().count(), 9);
     }
 
     #[test]

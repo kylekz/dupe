@@ -97,6 +97,9 @@ pub(super) fn remove_source(source: File, before: &Metadata, path: &Path) -> io:
 /// Removing a file needs nothing from the file itself.
 pub(super) fn make_removable(_path: &Path) {}
 
+/// Only Windows keeps anything here that a photo could miss.
+pub(super) fn copy_streams(_from: &Path, _to: &Path) {}
+
 /// The permissions. The times are set while the copy is open.
 pub(super) fn keep_attributes(from: &Metadata, to: &Path) {
     let _ = fs::set_permissions(to, from.permissions());

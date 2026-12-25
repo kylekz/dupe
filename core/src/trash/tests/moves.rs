@@ -15,7 +15,7 @@ fn library(world: &World) -> Vec<MoveRequest> {
     vec![ask(&loser, &kept), ask(&other, &kept), ask(&copy, &video)]
 }
 
-fn there_and_back(world: &World, place: &TrashPlace, trash: &Path) {
+pub(super) fn there_and_back(world: &World, place: &TrashPlace, trash: &Path) {
     let moves = library(world);
     let before = world.files();
     let folders_before = folders(world.root());

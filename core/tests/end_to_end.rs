@@ -924,6 +924,7 @@ fn progress_only_goes_forward() {
             while !done.load(Ordering::Relaxed) {
                 let now = progress.snapshot();
                 assert!(now.done >= last.done, "{} after {}", now.done, last.done);
+                assert!(now.share >= last.share && now.share <= 1.0);
                 assert!(
                     now.stage >= last.stage,
                     "{:?} after {:?}",

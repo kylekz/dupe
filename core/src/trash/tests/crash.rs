@@ -531,3 +531,29 @@ fn an_original_that_went_although_the_drive_says_not() {
         assert_eq!(world.journal().batches(), [batch]);
     }
 }
+
+/// On Unix a program being started holds copies of every open file for a moment, and with
+/// them the lock. That must not look like another window at work.
+#[cfg(unix)]
+#[test]
+fn the_lock_is_let_go_while_a_program_starts() {
+    use std::os::unix::process::CommandExt;
+    let world = World::new();
+    let journal = world.journal();
+    let lock = journal.lock().unwrap();
+    let slow = std::thread::spawn(|| {
+        let mut program = std::process::Command::new("true");
+        // SAFETY: sleeping between fork and exec takes no lock and no memory.
+        unsafe {
+            program.pre_exec(|| {
+                std::thread::sleep(Duration::from_millis(500));
+                Ok(())
+            });
+        }
+        program.status().unwrap()
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    drop(lock);
+    assert!(journal.try_lock().unwrap().is_some());
+    assert!(slow.join().unwrap().success());
+}

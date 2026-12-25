@@ -18,8 +18,28 @@ use crate::format;
 #[derive(Clone)]
 pub(super) struct Scan {
     progress: Progress,
-    /// When files started to be read, and how many were done then.
-    pace: Option<(Instant, usize)>,
+    pace: Option<Pace>,
+}
+
+/// How fast a scan gets on.
+#[derive(Clone, Copy)]
+struct Pace {
+    /// When files started to be read, and the share of the work done then.
+    since: Instant,
+    from: f32,
+    /// The seconds left as last told, and when that was.
+    left: Option<(f32, Instant)>,
+}
+
+/// The seconds left, when `measured` was told `passed` seconds after `told` was. A clock
+/// that counts down and is put right little by little: the pace of a scan changes with
+/// every large file, and nobody wants to see that.
+fn steadied(told: Option<f32>, passed: f32, measured: f32) -> f32 {
+    let Some(told) = told else {
+        return measured;
+    };
+    let due = (told - passed).max(0.0);
+    due + (measured - due) * (passed / 10.0).min(1.0)
 }
 
 /// What a scan is doing, in the order it does it.
@@ -126,22 +146,35 @@ impl Store {
         let snapshot = self.scan.with(|scan| {
             let scan = scan.as_mut()?;
             let snapshot = scan.progress.snapshot();
+            let now = Instant::now();
             if snapshot.total > 0 && scan.pace.is_none() {
-                scan.pace = Some((Instant::now(), snapshot.done));
+                scan.pace = Some(Pace {
+                    since: now,
+                    from: snapshot.share,
+                    left: None,
+                });
             }
-            Some((snapshot, scan.pace))
+            let left = scan.pace.as_mut().and_then(|pace| {
+                let seconds = (now - pace.since).as_secs_f32();
+                let done = snapshot.share - pace.from;
+                // The first seconds say little about the rest.
+                if seconds < 3.0 || done <= 0.0 {
+                    return None;
+                }
+                let measured = seconds / done * (1.0 - snapshot.share);
+                let (told, passed) = match pace.left {
+                    Some((told, at)) => (Some(told), (now - at).as_secs_f32()),
+                    None => (None, 0.0),
+                };
+                let left = steadied(told, passed, measured);
+                pace.left = Some((left, now));
+                Some(left as u64)
+            });
+            Some((snapshot, left))
         });
-        let Some((snapshot, pace)) = snapshot else {
+        let Some((snapshot, left)) = snapshot else {
             return;
         };
-        let left = pace.and_then(|(since, done)| {
-            let seconds = since.elapsed().as_secs_f64();
-            let read = snapshot.done.checked_sub(done).filter(|n| *n > 0)?;
-            // The first seconds say little about the rest.
-            (seconds > 3.0).then(|| {
-                (seconds / read as f64 * snapshot.total.saturating_sub(snapshot.done) as f64) as u64
-            })
-        });
         batch(|| {
             self.seconds_left.set(left);
             self.snapshot.set(snapshot);
@@ -256,5 +289,27 @@ fn scan_options(engine: &dyn Engine, root: PathBuf, settings: &FolderSettings) -
         skip_live_clips: settings.skip_live_clips,
         exclude,
         exclude_names,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::steadied;
+
+    #[test]
+    fn the_time_left_counts_down_and_is_put_right_slowly() {
+        assert_eq!(steadied(None, 0.0, 50.0), 50.0);
+        assert_eq!(steadied(Some(50.0), 5.0, 45.0), 45.0);
+        // One slow file makes it look like four minutes for a moment.
+        let mut left = 50.0;
+        for _ in 0..5 {
+            left = steadied(Some(left), 0.2, 240.0);
+        }
+        assert!(left < 75.0, "{left}");
+        // When it does take four minutes, that is told before long.
+        for _ in 0..150 {
+            left = steadied(Some(left), 0.2, 240.0);
+        }
+        assert!((220.0..=240.0).contains(&left), "{left}");
     }
 }

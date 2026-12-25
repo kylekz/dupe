@@ -248,7 +248,6 @@ fn files_that_change_during_the_scan_are_left_out() {
         skipped: Mutex::default(),
         files,
         progress: &progress,
-        find_ffmpeg: || None,
     };
     fs::remove_file(folder.path().join("b.png")).expect("the test can delete a file");
     folder.put("c.png", b"edited");
@@ -342,6 +341,36 @@ fn videos_ask_for_ffmpeg_only_when_it_would_help() {
         &[("a.mp4", short), ("b.flv", b"a video of a kind".to_vec())],
         Resaved
     ));
+}
+
+/// The count is of files, each once; the share is of the work, however often one is read.
+#[test]
+fn files_are_counted_and_work_is_shared_out() {
+    let folder = Folder::new();
+    folder.put("a.jpg", &jpeg(&picture(1, 64, 48), 90));
+    let progress = Progress::new();
+    let listing = scan::list_media(&folder.options(MatchLevel::Resaved), &progress);
+    let file = &listing.expect("the folder can be read").files[0];
+    let meter = Meter::new(4, &progress);
+    let now = || {
+        let now = progress.snapshot();
+        (now.done, now.share)
+    };
+    meter.start(Stage::Photos, 2.0, 6.0);
+    meter.count([0, 1]);
+    meter.done(file, 2.0);
+    let (done, share) = now();
+    assert_eq!(done, 2);
+    assert!(share > 0.2 && share <= 0.25, "{share}");
+    meter.start(Stage::Videos, 6.0, 0.0);
+    // Read once more, which is work, but no other file.
+    meter.count([1, 2]);
+    meter.done(file, 2.0);
+    let (done, share) = now();
+    assert_eq!(done, 3);
+    assert!(share > 0.45 && share < 0.55, "{share}");
+    meter.count([3]);
+    assert_eq!(now().0, 4);
 }
 
 /// Films of a moving picture, and what people do to them.

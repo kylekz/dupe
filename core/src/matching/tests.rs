@@ -379,6 +379,102 @@ fn resaves_match_and_other_pictures_never_do() {
     }
 }
 
+/// Someone who made a face smoother, or sharpened the whole picture, wants both files.
+#[test]
+fn retouching_makes_another_picture() {
+    let folder = Folder::new();
+    let tables = (0..6u64)
+        .into_par_iter()
+        .map(|n| {
+            let image = photo(30 + n, 1.0);
+            let first = folder.look(&format!("{n}.jpg"), &jpeg(&image, 94));
+            let soft = imageops::blur(&image, 1.6);
+            let face = with(&image, |copy| {
+                let (x, y) = (260 + n as u32 * 60, 220 + n as u32 * 40);
+                imageops::replace(
+                    copy,
+                    &imageops::crop_imm(&soft, x, y, 130, 170).to_image(),
+                    x.into(),
+                    y.into(),
+                );
+            });
+            let sharp = imageops::unsharpen(&image, 1.6, 0);
+            [("face", face), ("softer", soft), ("sharper", sharp)]
+                .into_iter()
+                .map(|(kind, other)| {
+                    let other = folder.look(&format!("{n} {kind}.jpg"), &jpeg(&other, 94));
+                    (kind, verdict(&first, &other) == Some(MatchLevel::Resaved))
+                })
+                .collect()
+        })
+        .collect();
+    for (kind, (_, matched)) in count(tables) {
+        assert_eq!(matched, 0, "{kind}");
+    }
+}
+
+/// Saving a noisy picture again takes most of its grain away. A second shot from a tripod,
+/// saved like that, lost the grain too, but what it has left is its own.
+#[test]
+fn a_copy_may_lose_its_grain_but_has_none_of_its_own() {
+    let folder = Folder::new();
+    let tables = (0..6u64)
+        .into_par_iter()
+        .map(|n| {
+            let scene = photo(40 + n, 0.8);
+            let shot = |seed| new_grain(&scene, seed, 4.0);
+            let first = folder.look(&format!("{n}.jpg"), &jpeg(&shot(1), 95));
+            let mut row = Vec::new();
+            for (kind, image) in [("copy", shot(1)), ("shot", shot(2))] {
+                for (name, bytes) in [
+                    ("90.jpg", jpeg(&image, 90)),
+                    ("70.jpg", jpeg(&image, 70)),
+                    ("50.jpg", jpeg(&image, 50)),
+                    ("80.heic", heic(&image, 80)),
+                ] {
+                    let other = folder.look(&format!("{n} {kind} {name}"), &bytes);
+                    row.push((kind, verdict(&first, &other) == Some(MatchLevel::Resaved)));
+                }
+            }
+            // Neither of these was made from the other.
+            let saved = [85, 75].map(|q| folder.look(&format!("{n} {q}.jpg"), &jpeg(&scene, q)));
+            let level = verdict(&saved[0], &saved[1]);
+            row.push(("saved twice", level == Some(MatchLevel::Resaved)));
+            row
+        })
+        .collect();
+    let all = count(tables);
+    assert!(all["saved twice"].1 >= 5);
+    assert_eq!(all["shot"].1, 0);
+    assert!(all["copy"].1 * 4 >= all["copy"].0 * 3);
+}
+
+/// Squares of strong colours, as in a drawing or a shop window. Most programs store colour
+/// at half the size, and the pixels between two squares come out a little wrong.
+#[test]
+fn strong_colours_side_by_side_do_not_hide_a_copy() {
+    let folder = Folder::new();
+    let colours: [[u8; 3]; 4] = [[230, 20, 30], [20, 40, 220], [240, 220, 20], [20, 160, 60]];
+    let scene = photo(50, 1.0);
+    let painted = RgbImage::from_fn(W, H, |x, y| {
+        let square = colours[((x + y / 9) / 61 * 3 + y / 53 * 5) as usize % 4];
+        let light = scene.get_pixel(x, y).0;
+        Rgb([0, 1, 2].map(|c| (u32::from(square[c]) * 3 / 4 + u32::from(light[c]) / 4) as u8))
+    });
+    // Brightness at full size, and colour in blocks of 2 x 2 pixels.
+    let blocky = with(&painted, |copy| {
+        for (x, y, px) in copy.enumerate_pixels_mut() {
+            let from = painted.get_pixel(x / 2 * 2, y / 2 * 2).0.map(f32::from);
+            let gray = |p: [f32; 3]| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+            let change = gray(px.0.map(f32::from)) - gray(from);
+            *px = Rgb(from.map(|c| (c + change).clamp(0.0, 255.0) as u8));
+        }
+    });
+    let first = folder.look("first.png", &as_format(&painted, ImageFormat::Png));
+    let copy = folder.look("copy.jpg", &jpeg(&blocky, 92));
+    assert_eq!(verdict(&first, &copy), Some(MatchLevel::Resaved));
+}
+
 #[test]
 fn a_changed_letter_makes_another_page() {
     let folder = Folder::new();
@@ -525,7 +621,9 @@ fn no_near_hash_is_missed() {
         }
     }
     assert!(all.len() > 500);
-    assert_eq!(candidates(&prints, &Cancel::default()), all);
+    let found = candidates(&prints, MatchLevel::Resaved, &Cancel::default());
+    let found: Vec<_> = found.into_iter().map(|(a, b, _)| (a, b)).collect();
+    assert_eq!(found, all);
 }
 
 #[test]

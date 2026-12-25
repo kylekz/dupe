@@ -362,6 +362,9 @@ fn arguments(at: Option<f64>, path: &Path, output: &[&str]) -> Vec<OsString> {
         "file",
         "-threads",
         "2",
+        // A small file can say that it is huge, and ffmpeg would make room for all of it.
+        "-max_pixels",
+        "100000000",
     ]
     .into_iter()
     .map(Into::into)

@@ -82,14 +82,14 @@ fn attributes(store: Store) -> WindowAttributes {
 
 /// The taskbar button fills while a scan reads or files move.
 fn progress(store: Store) -> Option<WindowProgress> {
-    let (done, total) = match store.moving().or_else(|| store.restoring()) {
-        Some(work) => (work.done, work.total),
-        None if store.is_scanning() => store.snapshot(|s| (s.done, s.total)),
+    let share = match store.moving().or_else(|| store.restoring()) {
+        Some(work) => (work.total > 0).then(|| work.done as f32 / work.total as f32),
+        None if store.is_scanning() => store.snapshot(|s| (s.total > 0).then_some(s.share)),
         None => return None,
     };
     let mut progress = WindowProgress::default();
     // In whole percents: each change is a call to the system.
-    progress.value = (total > 0).then(|| Percentage((done * 100 / total) as f32 / 100.0));
+    progress.value = share.map(|share| Percentage((share * 100.0).floor() / 100.0));
     Some(progress)
 }
 

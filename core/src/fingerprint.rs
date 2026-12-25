@@ -163,8 +163,9 @@ impl Picture {
         format: Format,
         cancel: &Cancel,
     ) -> Result<Self, FingerprintError> {
-        // Enough for the grid pictures are compared on; see `matching::detail`.
-        let raster = decode(path, format, 1500, cancel)?;
+        // Much more than the grid pictures are compared on (see `matching::detail`): a JPEG
+        // decoded at a reduced scale differs from the same picture made smaller.
+        let raster = decode(path, format, 3000, cancel)?;
         let file_size = std::fs::metadata(path)
             .map_err(|e| FingerprintError::Unreadable(e.to_string()))?
             .len();

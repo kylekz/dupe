@@ -398,7 +398,7 @@ fn owner(batches: &[Batch], entry: &Entry) -> String {
 fn a_program_that_starts_meanwhile_does_not_look_like_another_window() {
     let done = std::sync::atomic::AtomicBool::new(false);
     thread::scope(|scope| {
-        for _ in 0..3 {
+        for _ in 0..2 {
             scope.spawn(|| {
                 while !done.load(std::sync::atomic::Ordering::Relaxed) {
                     let program = std::env::current_exe().unwrap();

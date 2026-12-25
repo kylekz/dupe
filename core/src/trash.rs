@@ -11,7 +11,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::{OsStr, OsString},
     fmt, fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -124,7 +124,7 @@ pub enum PlaceProblem {
 impl fmt::Display for PlaceProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Name(_) => "This name cannot be used for a trash folder. Choose another one.",
+            Self::Name(_) => "This name cannot be used for a folder. Choose another one.",
             Self::NotFull => "The trash folder needs a full path, starting with its drive.",
             Self::HoldsScanned => {
                 "The trash folder holds the folder you are cleaning up. Choose another one."
@@ -136,17 +136,33 @@ impl fmt::Display for PlaceProblem {
 /// Whether `place` can take files from `root`. It does not look at whether the
 /// folder can be made or written to: only a move can tell.
 pub fn check_place(root: &Path, place: &TrashPlace) -> Result<(), PlaceProblem> {
-    let path = match place {
-        TrashPlace::InScanned { name } | TrashPlace::NextToFile { name } => {
+    let trash = match place {
+        TrashPlace::InScanned { name } => {
+            check_name(name).map_err(PlaceProblem::Name)?;
+            root.join(name)
+        }
+        TrashPlace::NextToFile { name } => {
             return check_name(name).map_err(PlaceProblem::Name);
         }
-        TrashPlace::Folder { path } => path,
+        TrashPlace::Folder { path } => {
+            for part in path.components() {
+                match part {
+                    Component::ParentDir => return Err(PlaceProblem::NotFull),
+                    // dupe could make such a folder, and Explorer could not open it.
+                    Component::Normal(name) if cfg!(windows) => {
+                        check_name(&name.to_string_lossy()).map_err(PlaceProblem::Name)?;
+                    }
+                    _ => {}
+                }
+            }
+            if !path.is_absolute() {
+                return Err(PlaceProblem::NotFull);
+            }
+            path.clone()
+        }
     };
-    if !path.is_absolute() {
-        return Err(PlaceProblem::NotFull);
-    }
     let holds = |trash: &Path, root: &Path| paths::below(trash, root).is_some();
-    if holds(path, root) || holds(&paths::resolved(path), &paths::resolved(root)) {
+    if holds(&trash, root) || holds(&paths::resolved(&trash), &paths::resolved(root)) {
         return Err(PlaceProblem::HoldsScanned);
     }
     Ok(())
@@ -157,7 +173,7 @@ pub fn destination(root: &Path, place: &TrashPlace, rel: &Path) -> PathBuf {
     // Joining a full path, or one with "..", would lead out of the trash folder.
     let rel: PathBuf = rel
         .components()
-        .filter(|part| matches!(part, std::path::Component::Normal(_)))
+        .filter(|part| matches!(part, Component::Normal(_)))
         .collect();
     trash_folder(root, place, &rel).join(match place {
         TrashPlace::InScanned { .. } | TrashPlace::Folder { .. } => rel.as_os_str(),

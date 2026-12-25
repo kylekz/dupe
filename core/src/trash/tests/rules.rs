@@ -94,6 +94,8 @@ fn a_trash_folder_cannot_hold_the_scanned_one() {
     assert_eq!(check(world.root()), Err(PlaceProblem::HoldsScanned));
     assert_eq!(check(Path::new("bin")), Err(PlaceProblem::NotFull));
     assert_eq!(check(Path::new("")), Err(PlaceProblem::NotFull));
+    let around = world.path("new").join("..").join("Pictures");
+    assert_eq!(check(&around), Err(PlaceProblem::NotFull));
     assert_eq!(check(&root.join("sorted out")), Ok(()));
     assert_eq!(check(&world.path("Pictures 2")), Ok(()));
     assert_eq!(check(&world.path("not there/yet")), Ok(()));
@@ -110,11 +112,26 @@ fn a_trash_folder_cannot_hold_the_scanned_one() {
             Err(PlaceProblem::HoldsScanned)
         );
         assert_eq!(check(&world.path("link/Pictures/bin")), Ok(()));
+        // A trash folder that is a link back up.
+        std::os::unix::fs::symlink(&root, root.join("!trash")).unwrap();
+        let problem = check_place(&root, &in_scanned());
+        assert_eq!(problem, Err(PlaceProblem::HoldsScanned));
+        fs::remove_file(root.join("!trash")).unwrap();
     }
     #[cfg(windows)]
     {
         let upper = root.to_str().unwrap().to_uppercase();
         assert_eq!(check(Path::new(&upper)), Err(PlaceProblem::HoldsScanned));
+        assert_eq!(
+            check(Path::new(r"D:\nul\trash")),
+            Err(PlaceProblem::Name(NameProblem::Reserved))
+        );
+        assert_eq!(
+            check(Path::new(r"D:\trash.")),
+            Err(PlaceProblem::Name(NameProblem::Ending))
+        );
+        assert_eq!(check(Path::new(r"\trash")), Err(PlaceProblem::NotFull));
+        assert_eq!(check(Path::new(r"\\nas\photos\trash")), Ok(()));
     }
 
     // And a clean-up asks before it touches anything.

@@ -10,9 +10,6 @@ use crate::MediaInfo;
 const MAX_DIRECTORIES: usize = 24;
 const MAX_ENTRIES: u64 = 1024;
 
-const BIG_TIFF: u64 = 43;
-const PANASONIC_RAW: u64 = 0x55;
-
 const WIDTH: u16 = 0x0100;
 const HEIGHT: u16 = 0x0101;
 const MAKE: u16 = 0x010F;
@@ -25,9 +22,6 @@ const TAKEN: u16 = 0x9003;
 const DIGITIZED: u16 = 0x9004;
 const TAKEN_FRACTION: u16 = 0x9291;
 const DIGITIZED_FRACTION: u16 = 0x9292;
-const EXIF_WIDTH: u16 = 0xA002;
-const EXIF_HEIGHT: u16 = 0xA003;
-const DNG_CROP: u16 = 0xC620;
 const LATITUDE: u16 = 0x0002;
 const LONGITUDE: u16 = 0x0004;
 
@@ -37,8 +31,8 @@ struct Tiff<'a> {
     source: &'a mut Source,
     span: Span,
     little: bool,
-    /// 42, 43 for BigTIFF with its 64-bit offsets, or a RAW format's own.
-    version: u64,
+    /// BigTIFF, with 64-bit offsets.
+    big: bool,
     /// Where the first directory is.
     first: u64,
 }
@@ -73,13 +67,15 @@ impl<'a> Tiff<'a> {
             source,
             span,
             little,
-            version: 0,
+            big: false,
             first: 0,
         };
-        tiff.version = tiff.uint(span.skip(2), 2)?;
-        tiff.first = match tiff.version {
-            BIG_TIFF => tiff.uint(span.skip(8), 8)?,
-            _ => tiff.uint(span.skip(4), 4)?,
+        // 42 in others, or a RAW format's own number.
+        tiff.big = tiff.uint(span.skip(2), 2)? == 43;
+        tiff.first = if tiff.big {
+            tiff.uint(span.skip(8), 8)?
+        } else {
+            tiff.uint(span.skip(4), 4)?
         };
         Ok(tiff)
     }
@@ -105,10 +101,7 @@ impl<'a> Tiff<'a> {
     }
 
     fn fill(&mut self, at: Span, directory: &mut Directory) -> Parsed<()> {
-        let (count_size, entry_size, word) = match self.version {
-            BIG_TIFF => (8, 20, 8),
-            _ => (2, 12, 4),
-        };
+        let (count_size, entry_size, word) = if self.big { (8, 20, 8) } else { (2, 12, 4) };
         let count = self.uint(at, count_size)?;
         for index in 0..count.min(MAX_ENTRIES) {
             let entry = at.skip(count_size + index * entry_size);
@@ -173,11 +166,9 @@ impl<'a> Tiff<'a> {
         }
     }
 
-    fn size(&mut self, directory: &Directory, tags: [u16; 2]) -> Parsed<Option<Size>> {
-        let size = self
-            .number(directory, tags[0])?
-            .zip(self.number(directory, tags[1])?);
-        Ok(size.filter(|&(width, height)| width > 0 && height > 0))
+    fn size(&mut self, directory: &Directory) -> Parsed<Option<Size>> {
+        let width = self.number(directory, WIDTH)?;
+        Ok(width.zip(self.number(directory, HEIGHT)?))
     }
 
     fn sideways(&mut self, directory: &Directory) -> Parsed<bool> {
@@ -224,15 +215,14 @@ impl<'a> Tiff<'a> {
         Ok(())
     }
 
-    /// Everything but the size, from the main directory. Gives the EXIF directory.
-    fn read_notes(&mut self, main: &Directory, info: &mut MediaInfo) -> Parsed<Directory> {
+    /// Everything but the size, from the main directory.
+    fn read_notes(&mut self, main: &Directory, info: &mut MediaInfo) -> Parsed<()> {
         self.read_camera(main, info)?;
         let exif = self.child(main, EXIF_DIRECTORY)?;
         self.read_taken(&exif, info)?;
         self.read_taken(main, info)?;
         let gps = self.child(main, GPS_DIRECTORY)?;
-        self.read_location(&gps, info)?;
-        Ok(exif)
+        self.read_location(&gps, info)
     }
 }
 
@@ -255,58 +245,28 @@ pub fn notes(source: &mut Source, span: Span, info: &mut MediaInfo) -> Parsed<bo
     tiff.sideways(&main)
 }
 
-/// Canon's CR3 keeps each directory in a TIFF structure of its own: `which` is
-/// the number in the box's name.
-pub fn canon_notes(source: &mut Source, span: Span, which: u8, info: &mut MediaInfo) -> Parsed<()> {
-    let mut tiff = Tiff::open(source, span)?;
-    let directory = tiff.directory(tiff.first)?;
-    match which {
-        b'1' => {
-            tiff.read_camera(&directory, info)?;
-            let size = tiff.size(&directory, [WIDTH, HEIGHT])?;
-            let sideways = tiff.sideways(&directory)?;
-            super::set_size(info, size, sideways);
-            Ok(())
-        }
-        b'2' => tiff.read_taken(&directory, info),
-        b'4' => tiff.read_location(&directory, info),
-        _ => Ok(()),
-    }
-}
-
-/// Reads a TIFF picture, or with `raw` a camera's RAW file built like one.
-pub fn picture(source: &mut Source, raw: bool, info: &mut MediaInfo) -> Parsed<()> {
+/// Reads a TIFF picture, or a camera's RAW file built like one.
+pub fn picture(source: &mut Source, info: &mut MediaInfo) -> Parsed<()> {
     let span = source.whole();
     let mut tiff = Tiff::open(source, span)?;
     let main = tiff.directory(tiff.first)?;
     let sideways = tiff.sideways(&main)?;
-    let exif = tiff.read_notes(&main, info)?;
-    let size = if raw {
-        raw_size(&mut tiff, main, &exif)?
-    } else {
-        tiff.size(&main, [WIDTH, HEIGHT])?
-    };
+    tiff.read_notes(&main, info)?;
+    let size = largest(&mut tiff, main)?;
     super::set_size(info, size, sideways);
     Ok(())
 }
 
-/// The size of the photo in a RAW file, which also holds previews, and often a
-/// sensor area a little larger than the photo the camera shows.
-fn raw_size(tiff: &mut Tiff, main: Directory, exif: &Directory) -> Parsed<Option<Size>> {
-    if tiff.version == PANASONIC_RAW {
-        return panasonic_size(tiff, &main);
-    }
-    let shown = tiff.size(exif, [EXIF_WIDTH, EXIF_HEIGHT])?;
-    let mut sizes = Vec::new();
+/// The size of the largest picture in the file. The first one can be a preview, by
+/// which the photo behind it would lose to any copy.
+fn largest(tiff: &mut Tiff, main: Directory) -> Parsed<Option<Size>> {
+    let area = |size: Size| size.0.saturating_mul(size.1);
+    let mut largest = (0, 0);
     let mut waiting = vec![main];
     let mut seen = Vec::new();
     while let Some(directory) = waiting.pop() {
-        if let Some(sensor) = tiff.size(&directory, [WIDTH, HEIGHT])? {
-            let crop = tiff
-                .nth(&directory, DNG_CROP, 0)?
-                .zip(tiff.nth(&directory, DNG_CROP, 1)?)
-                .filter(|crop| crop.0 > 0 && crop.1 > 0);
-            sizes.push(crop.unwrap_or(sensor));
+        if let Some(size) = tiff.size(&directory)? {
+            largest = std::cmp::max_by_key(largest, size, |&size| area(size));
         }
         let mut offsets = vec![directory.next];
         for index in 0..MAX_DIRECTORIES as u64 {
@@ -319,38 +279,6 @@ fn raw_size(tiff: &mut Tiff, main: Directory, exif: &Directory) -> Parsed<Option
             }
         }
     }
-
-    let area = |size: Size| size.0.saturating_mul(size.1);
-    let largest = sizes.iter().copied().max_by_key(|&size| area(size));
-    let size = match (largest, shown) {
-        (Some(largest), Some(shown)) => {
-            let (whole, part) = (area(largest), area(shown));
-            let is_the_photo = part <= whole && part >= whole / 5 * 4;
-            // Canon's smaller RAW sizes keep a full-size preview.
-            let is_reduced = part >= whole / 5 && sizes.contains(&shown);
-            // Phase One describes only its previews this way.
-            let is_elsewhere = part / 4 > whole;
-            Some(if is_the_photo || is_reduced || is_elsewhere {
-                shown
-            } else {
-                largest
-            })
-        }
-        (largest, shown) => largest.or(shown),
-    };
-    // With this many bytes to a pixel, only a preview was found.
-    Ok(size.filter(|&size| tiff.span.len() / 64 <= area(size)))
-}
-
-/// Panasonic's RW2 gives the edges of the photo on the sensor, under numbers of its own.
-fn panasonic_size(tiff: &mut Tiff, main: &Directory) -> Parsed<Option<Size>> {
-    let mut edges = [0; 4];
-    for (edge, tag) in edges.iter_mut().zip(4..) {
-        let Some(value) = tiff.number(main, tag)? else {
-            return Ok(None);
-        };
-        *edge = value;
-    }
-    let [top, left, bottom, right] = edges;
-    Ok((right > left && bottom > top).then(|| (right - left, bottom - top)))
+    // With this many bytes to a pixel, only previews were found.
+    Ok(Some(largest).filter(|&size| tiff.span.len() / 64 <= area(size)))
 }

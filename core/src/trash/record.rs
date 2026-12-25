@@ -307,15 +307,14 @@ pub(super) fn made(records: &[Record]) -> HashSet<String> {
         .collect()
 }
 
-/// A file of each folder that `records` moved files to, there or not.
+/// A file of each folder in a trash folder that a move cut short may have left
+/// empty. What was put back is not looked at again: its drive can be slow to answer.
 pub(super) fn one_file_per_folder(records: &[Record]) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
-    (records.iter().flat_map(|record| &record.entries))
-        .filter(|item| {
-            item.trashed
-                .parent()
-                .is_some_and(|folder| seen.insert(folder))
-        })
+    let entries = records.iter().flat_map(|record| &record.entries);
+    entries
+        .filter(|item| item.state != EntryState::Restored)
+        .filter(|item| (item.trashed.parent()).is_some_and(|folder| seen.insert(folder)))
         .map(|item| item.trashed.clone())
         .collect()
 }

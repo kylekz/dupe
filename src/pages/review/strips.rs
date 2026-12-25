@@ -105,7 +105,7 @@ pub fn strips(store: Store, panel: Memo<f32>) -> impl IntoElement {
     };
     // In a low window or with large text the filters scroll with the strips,
     // or little would be left to see them in.
-    let low = computed(|| window().height.0 < 560.0 * font_scale());
+    let low = computed(|| window().height.0 < 700.0 * font_scale());
     let empty = move || rows.with(|r| r.is_empty());
     view()
         .flex_1()

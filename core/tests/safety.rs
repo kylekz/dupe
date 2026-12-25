@@ -9,9 +9,12 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+#[cfg(unix)]
+use std::sync::atomic::AtomicBool;
 
 use dupe_core::{
     MatchLevel,
@@ -2411,7 +2414,7 @@ fn a_file_open_in_another_program_stays_and_the_rest_go_on() {
         .share_mode(1)
         .open(&place)
         .expect("the test can open a file");
-    let report = world.restore(&batch, &[place.clone()]);
+    let report = world.restore(&batch, std::slice::from_ref(&place));
     assert_eq!(report.failed.len(), 1, "{report:?}");
     assert_eq!(world.journal.batches().len(), 1);
     drop(held);
@@ -2439,7 +2442,7 @@ fn a_file_held_for_a_moment_still_goes() {
             drop(held);
         });
         let (_, report) = world.clean(&TrashPlace::default(), &moves, &[]);
-        assert_eq!(report.done, [copy.clone()]);
+        assert_eq!(report.done, std::slice::from_ref(&copy));
     });
 }
 

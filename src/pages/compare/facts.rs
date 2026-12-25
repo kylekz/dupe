@@ -1,6 +1,6 @@
 //! What the comparison says about copies and rules, in words.
 
-use std::rc::Rc;
+use std::{path::PathBuf, rc::Rc};
 
 use dupe_core::{
     FileId, Format, Group, GroupId, MatchLevel, MediaFile, MediaInfo, MediaKind, ScanReport, names,
@@ -108,6 +108,15 @@ impl Facts {
         })
     }
 
+    /// Names the copies by where they are now.
+    pub fn name_as(&mut self, path_of: impl Fn(FileId) -> Option<PathBuf>) {
+        let named = self.items.iter().map(|item| Item {
+            name: path_of(item.id).map_or(item.name.clone(), |path| format::name(&path).into()),
+            ..item.clone()
+        });
+        self.items = named.collect();
+    }
+
     pub fn item(&self, id: FileId) -> Option<&Item> {
         self.items.iter().find(|item| item.id == id)
     }
@@ -155,6 +164,14 @@ pub fn rule_name(rule: Rule) -> &'static str {
         Rule::CleanName => "Filename",
         Rule::PreferredFolder => "Preferred folder",
         Rule::Older => "Older file",
+    }
+}
+
+/// [`rule_name`] in the narrow first column of the table.
+fn short_name(rule: Rule) -> &'static str {
+    match rule {
+        Rule::PreferredFolder => "Your folders",
+        rule => rule_name(rule),
     }
 }
 
@@ -232,7 +249,7 @@ impl Verdict {
                     })
                     .collect();
                 Row {
-                    label: format!("{}. {}", at + 1, rule_name(step.rule)).into(),
+                    label: format!("{}. {}", at + 1, short_name(step.rule)).into(),
                     turn: Some(turn(group, &steps, step)),
                     decides: step.turn == Turn::Decided,
                     cells,
@@ -304,7 +321,7 @@ fn value(
             match folders.position(|folder| in_folder(file, folder)) {
                 Some(at) if rules.preferred_folders.len() > 1 => format!("Choice {}", at + 1),
                 Some(_) => "Preferred".into(),
-                None => "Not preferred".into(),
+                None => "Not listed".into(),
             }
         }
         Rule::Older => match file.modified_ms {

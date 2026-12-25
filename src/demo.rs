@@ -941,10 +941,15 @@ impl Engine for DemoEngine {
             ("ridge", 1000..) => "ridge-half",
             (picture, _) => picture,
         };
-        Some(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("assets/demo")
-                .join(format!("{picture}.jpg")),
-        )
+        let here = env!("CARGO_MANIFEST_DIR");
+        // Built on Linux for Windows, and run in Wine: its drive Z is Linux.
+        let drive = if cfg!(windows) && here.starts_with('/') {
+            "Z:"
+        } else {
+            ""
+        };
+        Some(PathBuf::from(format!(
+            "{drive}{here}/assets/demo/{picture}.jpg"
+        )))
     }
 }

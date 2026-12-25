@@ -201,3 +201,37 @@ fn a_video_opens_in_the_systems_player() {
     let asked = format!("{:?}", app.screen().file_requests());
     assert!(asked.contains("VID_20240817_1.mp4"), "{asked}");
 }
+
+#[test]
+fn the_groups_that_need_a_pick_come_one_after_the_other() {
+    let mut app = start();
+    app.press("All groups").unwrap();
+    // The rules decide all but one of the sample.
+    app.press("role:button[/^Needs your pick/]").unwrap();
+    app.press("Compare the copies of DSC_0871.jpg").unwrap();
+    app.wait_for("1 left to pick").unwrap();
+    app.press_key("1").unwrap();
+    // It got its pick, so it is no longer one of them; it stays on screen.
+    app.wait_for("None left to pick").unwrap();
+    assert!(app.shows("Kept by your pick"));
+    assert!(!app.screen().enabled("Next group").unwrap());
+}
+
+#[test]
+fn a_group_with_files_in_the_trash_folder_cannot_change() {
+    let mut app = start();
+    app.press("All groups").unwrap();
+    app.press("Move 10 files").unwrap();
+    app.wait_for("Undo").unwrap();
+    app.press("Compare the copies of IMG_4410 (1).HEIC").unwrap();
+    app.wait_for("Copies from here are in the trash folder. Restore them there to choose again.")
+        .unwrap();
+    assert!(!app.screen().enabled(&radio("IMG_4410.jpg")).unwrap());
+    assert!(!app.shows("Keep several"));
+    // The kept copy lost its "(1)".
+    let line = "label:Line between IMG_4410.HEIC on the left and IMG_4410.jpg on the right";
+    assert!(app.screen().matches(line).unwrap());
+    app.press_key("2").unwrap();
+    app.wait(Duration::from_millis(200)).unwrap();
+    assert!(app.shows("Kept for its resolution"));
+}

@@ -3,7 +3,12 @@
 use std::{rc::Rc, time::Duration};
 
 use dupe_core::{FileId, GroupId, MatchLevel, MediaKind, ScanReport, SkipReason, rules::DecidedBy};
-use nsh_core::{EllipsizeMode, prelude::*, time::Instant};
+use nsh_core::{
+    EllipsizeMode,
+    element::desktop::{MenuItem, popup_menu_at},
+    prelude::*,
+    time::Instant,
+};
 
 use super::{
     folders::folder_label,
@@ -34,6 +39,19 @@ struct Shared {
     /// another filter is chosen: if a strip left as it was pressed, the
     /// second press of a double click would land on the next group.
     picked: Signal<Vec<GroupId>>,
+}
+
+impl Shared {
+    fn pick(self, group: GroupId, files: Vec<FileId>) {
+        if self.store.filter_untracked() == Filter::NeedsPick {
+            self.picked.update(|picked| {
+                if !picked.contains(&group) {
+                    picked.push(group);
+                }
+            });
+        }
+        self.store.pick(group, files);
+    }
 }
 
 /// The filters and the strips, in a page less `panel` wide than the window.
@@ -631,17 +649,18 @@ fn frame(
         .flex_none()
         .gap(px(9.0))
         .on_change(move |_: &bool| {
-            let (Some(group), Some(file)) = (group.get_untracked(), id.get_untracked()) else {
-                return;
-            };
-            if store.filter_untracked() == Filter::NeedsPick {
-                shared.picked.update(|picked| {
-                    if !picked.contains(&group) {
-                        picked.push(group);
-                    }
-                });
+            if let (Some(group), Some(file)) = (group.get_untracked(), id.get_untracked()) {
+                shared.pick(group, vec![file]);
             }
-            store.pick(group, vec![file]);
+        })
+        .on_context_menu(move |e: &ContextMenuEvent| {
+            if let (Some(group), Some(file), Some(state)) = (
+                group.get_untracked(),
+                id.get_untracked(),
+                state.get_untracked(),
+            ) {
+                let _ = popup_menu_at(frame_menu(shared, group, file, &state), e.page_position);
+            }
         })
         .child(picture)
         .child(
@@ -689,6 +708,46 @@ fn frame(
                 )),
         )
 }
+
+/// The menu of a frame: also the way to keep more than one, as of similar shots.
+fn frame_menu(shared: Shared, group: GroupId, file: FileId, state: &GroupState) -> Vec<MenuItem> {
+    let store = shared.store;
+    let kept: Vec<FileId> = state
+        .files
+        .iter()
+        .filter(|(_, fate)| matches!(fate, Fate::Keep { .. }))
+        .map(|(file, _)| *file)
+        .collect();
+    let pick = move |label: &str, files: Vec<FileId>| {
+        MenuItem::new(label).on_select(move || shared.pick(group, files.clone()))
+    };
+    let mut items = vec![pick("Keep only this copy", vec![file])];
+    if kept.contains(&file) {
+        if kept.len() > 1 {
+            let others = kept.into_iter().filter(|f| *f != file).collect();
+            items.push(pick("Don’t keep this copy", others));
+        }
+    } else if !kept.is_empty() {
+        let all = kept.into_iter().chain([file]).collect();
+        items.push(pick("Keep this copy too", all));
+    }
+    items.push(MenuItem::separator());
+    items.push(MenuItem::new("Compare copies").on_select(move || store.go(Page::Compare(group))));
+    items.push(MenuItem::new(SHOW).on_select(move || {
+        if let Some(path) = untracked(|| store.path_of(file)) {
+            store.reveal(path);
+        }
+    }));
+    items
+}
+
+const SHOW: &str = if cfg!(windows) {
+    "Show in File Explorer"
+} else if cfg!(target_os = "macos") {
+    "Show in Finder"
+} else {
+    "Show in file manager"
+};
 
 /// What a frame says of its file.
 #[derive(Debug, Clone, Default, PartialEq)]

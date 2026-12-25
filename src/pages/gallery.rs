@@ -343,6 +343,49 @@ fn pictures() -> impl IntoElement {
                 .child(frame(thumb().size_full().into_element())),
         )
         .child(
+            view()
+                .self_start()
+                .p(px(18.0))
+                .rounded(radius_strip)
+                .bg(strip)
+                .text_color(on_strip)
+                .child(
+                    frame_group("Frames to press")
+                        .gap(px(12.0))
+                        .children([true, false].map(|on| {
+                            frame_toggle()
+                                .pressed(move || kept.get() == on)
+                                .on_change(move |_: &bool| kept.set(on))
+                                .gap(px(9.0))
+                                .child(
+                                    frame(picture("Exports/dunes_final.png", !on))
+                                        .child(when(move || kept.get() == on, keep_ring)),
+                                )
+                                .child(
+                                    text(if on { "This one" } else { "Or this one" }).type_small(),
+                                )
+                        })),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.0))
+                        .mt(px(10.0))
+                        .type_caption()
+                        .text_color(strip_danger)
+                        .child(icon(IconName::Warning, 14.0))
+                        .child(text("Not moved. Another program has it open.")),
+                ),
+        )
+        .child(
+            row_button()
+                .w(px(320.0))
+                .child(icon(IconName::Folder, 16.0))
+                .child(text("A row to press").flex_1())
+                .child(text("5 files").type_small().text_color(muted)),
+        )
+        .child(
             row()
                 .child(
                     button()

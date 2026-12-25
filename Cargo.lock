@@ -982,9 +982,9 @@ dependencies = [
  "image",
  "imagesize",
  "jpeg-decoder",
+ "moxcms",
  "proptest",
  "rayon",
- "regex-lite",
  "rustix",
  "serde",
  "serde_json",
@@ -1844,6 +1844,7 @@ dependencies = [
  "heifer-av1-dec",
  "heifer-core",
  "heifer-hevc-dec",
+ "heifer-hevc-enc",
  "heifer-isobmff",
 ]
 
@@ -1864,6 +1865,15 @@ name = "heifer-hevc-dec"
 version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48d35285e69c24ac0490c2ec86ae1e6574f8ff855169c77819b4ae70e18405bb"
+
+[[package]]
+name = "heifer-hevc-enc"
+version = "1.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "264c7d068b151c93cd3658dbafb8f003720073e73d2b212a1a471f045605c610"
+dependencies = [
+ "heifer-hevc-dec",
+]
 
 [[package]]
 name = "heifer-isobmff"
@@ -2311,9 +2321,6 @@ name = "jpeg-decoder"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
-dependencies = [
- "rayon",
-]
 
 [[package]]
 name = "js-sys"
@@ -3861,12 +3868,6 @@ dependencies = [
  "regex-syntax",
  "ropey",
 ]
-
-[[package]]
-name = "regex-lite"
-version = "0.1.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "regex-syntax"

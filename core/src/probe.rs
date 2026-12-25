@@ -17,7 +17,7 @@ use std::{
     path::Path,
 };
 
-use crate::{Format, MediaInfo};
+use crate::MediaInfo;
 
 mod dates;
 mod ebml;
@@ -38,7 +38,7 @@ use source::{Parsed, Source, Span, Stop, tolerate};
 ///
 /// A photo's `taken_ms` is the camera's clock; a video's is UTC, which is all most
 /// of them record. The day a video was converted does not count.
-pub fn probe(path: &Path, _format: Format) -> io::Result<MediaInfo> {
+pub fn probe(path: &Path) -> io::Result<MediaInfo> {
     let file = File::open(path)?;
     // It may have gone to the cloud since it was listed.
     if crate::scan::is_cloud_only(&file.metadata()?) {

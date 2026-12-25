@@ -314,7 +314,7 @@ impl<'a> Walk<'a> {
                         .is_some_and(|stem| photos.contains(&fold(stem)));
                 let is_clip = beside_photo
                     && !self.progress.is_cancelled()
-                    && probe::probe(&file.path, file.format)
+                    && probe::probe(&file.path)
                         .ok()
                         .and_then(|info| info.duration_ms)
                         .is_some_and(|ms| ms <= LONGEST_LIVE_CLIP_MS);
@@ -324,7 +324,7 @@ impl<'a> Walk<'a> {
     }
 }
 
-fn modified_ms(metadata: &Metadata) -> Option<i64> {
+pub(crate) fn modified_ms(metadata: &Metadata) -> Option<i64> {
     let modified = metadata.modified().ok()?;
     match modified.duration_since(UNIX_EPOCH) {
         Ok(after) => i64::try_from(after.as_millis()).ok(),

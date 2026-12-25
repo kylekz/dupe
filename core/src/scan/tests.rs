@@ -335,7 +335,7 @@ mod on_windows {
                 reason
             }]
         );
-        assert!(probe::probe(&cloud, Format::Jpeg).is_err());
+        assert!(probe::probe(&cloud).is_err());
     }
 
     #[test]
@@ -361,7 +361,7 @@ mod on_windows {
         let listing = list(&options(root.path()));
         assert_eq!(listing.files.len(), 1);
         assert!(listing.files[0].path.as_os_str().len() > 260);
-        assert!(probe::probe(&listing.files[0].path, Format::Jpeg).is_ok());
+        assert!(probe::probe(&listing.files[0].path).is_ok());
     }
 
     #[test]

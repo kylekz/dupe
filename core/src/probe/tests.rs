@@ -29,7 +29,7 @@ fn samples() -> Vec<PathBuf> {
 
 fn probed(name: &str) -> MediaInfo {
     let path = sample(name);
-    probe(&path, Format::of(&path).unwrap()).unwrap()
+    probe(&path).unwrap()
 }
 
 fn probe_bytes(bytes: Vec<u8>) -> MediaInfo {
@@ -190,7 +190,7 @@ fn a_file_cut_short_keeps_what_comes_first() {
 
 #[test]
 fn a_missing_file_is_an_error_and_an_empty_one_is_not() {
-    assert!(probe(&sample("none.jpg"), Format::Jpeg).is_err());
+    assert!(probe(&sample("none.jpg")).is_err());
     assert_eq!(probe_bytes(Vec::new()), MediaInfo::default());
 }
 

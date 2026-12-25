@@ -998,10 +998,12 @@ dependencies = [
  "mp4parse",
  "rayon",
  "regex-lite",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
  "walkdir 3.1.1",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

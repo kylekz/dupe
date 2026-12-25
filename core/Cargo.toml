@@ -21,3 +21,9 @@ walkdir = "3.1.1"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[target."cfg(unix)".dependencies]
+rustix = { version = "1.1.7", features = ["fs"] }

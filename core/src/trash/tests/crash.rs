@@ -60,10 +60,10 @@ fn crash_after<T>(
     fault::until_crash(|| fault::with(hook, body))
 }
 
-fn crash_everywhere(hook: fn(&str) -> io::Result<()>) {
+pub(super) fn crash_everywhere(drive: &Path, hook: fn(&str) -> io::Result<()>) {
     let mut steps = 0;
     loop {
-        let world = World::new();
+        let world = World::on(drive);
         let (moves, renames) = scene(&world);
         let before = contents(&world);
         let finished = crash_after(steps, hook, || {
@@ -97,17 +97,17 @@ fn crash_everywhere(hook: fn(&str) -> io::Result<()>) {
 
 #[test]
 fn a_crash_at_any_step_of_a_clean_up() {
-    crash_everywhere(|_| Ok(()));
+    crash_everywhere(&std::env::temp_dir(), |_| Ok(()));
 }
 
 #[test]
 fn a_crash_at_any_step_of_a_clean_up_to_another_drive() {
-    crash_everywhere(apart);
+    crash_everywhere(&std::env::temp_dir(), apart);
 }
 
 #[test]
 fn a_crash_on_a_drive_without_file_numbers() {
-    fault::without_numbers(|| crash_everywhere(|_| Ok(())));
+    fault::without_numbers(|| crash_everywhere(&std::env::temp_dir(), |_| Ok(())));
 }
 
 /// Without numbers dupe cannot be sure which copy is spare, so both may stay.
@@ -353,6 +353,53 @@ fn an_original_that_changes_while_it_is_copied_stays() {
         let left = world.files().get("!trash/a.jpg").cloned();
         assert_eq!(left.is_some(), batch.entries.len() == 1, "{step}");
         assert_eq!(world.journal().batches().len(), batch.entries.len());
+    }
+}
+
+/// The removal of the original was on its drive when the power went, and the
+/// copy's last rename was not yet on the other one.
+#[test]
+fn a_copy_that_a_power_cut_put_back_under_its_temporary_name() {
+    for restoring in [false, true] {
+        let world = World::new();
+        let kept = world.write("k.jpg", "one");
+        let loser = world.write("a.jpg", "one");
+        let moves = [ask(&loser, &kept)];
+        let batch = restoring.then(|| world.run(&in_scanned(), &moves).0);
+        let to = if restoring {
+            loser.clone()
+        } else {
+            world.path("!trash/a.jpg")
+        };
+        let notes = world.journal.path().to_path_buf();
+        let hook = move |name: &str| {
+            if name == "original removed" {
+                let note = files(&notes)
+                    .into_keys()
+                    .find_map(|name| Some(name.strip_suffix(".copying")?.to_owned()));
+                let part = to.with_file_name(format!(".dupe-{}.part", note.unwrap()));
+                fs::rename(&to, part)?;
+                fault::crash();
+            }
+            apart(name)
+        };
+        let journal = world.journal();
+        let finished = fault::until_crash(|| {
+            fault::with(hook, || match &batch {
+                Some(batch) => drop(journal.restore(&batch.id, &trashed(batch))),
+                None => drop(world.run(&in_scanned(), &moves)),
+            })
+        });
+        assert!(finished.is_none());
+        assert!(!loser.exists());
+
+        let listed: Vec<PathBuf> = world.journal().batches().iter().flat_map(trashed).collect();
+        assert_eq!(loser.exists(), restoring);
+        if !restoring {
+            assert_eq!(listed, [world.path("!trash/a.jpg")]);
+        }
+        assert_eq!(contents(&world)["one"], 2);
+        world.assert_journal_is_clean();
     }
 }
 

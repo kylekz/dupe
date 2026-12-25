@@ -5,29 +5,40 @@ use std::{
     fs::{File, FileTimes, Metadata, OpenOptions},
     io,
     os::windows::{
-        ffi::OsStrExt,
+        ffi::{OsStrExt, OsStringExt},
         fs::{FileTimesExt, MetadataExt, OpenOptionsExt},
         io::AsRawHandle,
     },
     path::{Component, Path, PathBuf, Prefix},
+    ptr::null_mut,
+    time::SystemTime,
 };
 
-use windows_sys::Win32::{
-    Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
-        ERROR_USER_MAPPED_FILE, GENERIC_READ,
-    },
-    Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN,
-        FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_OFFLINE,
-        FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
-        FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_SYSTEM, FILE_DISPOSITION_INFO,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_NO_BUFFERING, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_ID_INFO, FILE_SHARE_READ, FileDispositionInfo, FileIdInfo, GetDiskFreeSpaceExW,
-        GetFileInformationByHandle, GetFileInformationByHandleEx, MOVEFILE_REPLACE_EXISTING,
-        MOVEFILE_WRITE_THROUGH, MoveFileExW, SetFileAttributesW, SetFileInformationByHandle,
+use windows_sys::{
+    Wdk::System::SystemServices::RtlUpcaseUnicodeChar,
+    Win32::{
+        Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING, ERROR_LOCK_VIOLATION,
+            ERROR_SHARING_VIOLATION, ERROR_USER_MAPPED_FILE, GENERIC_READ, INVALID_HANDLE_VALUE,
+        },
+        Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN,
+            FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_OFFLINE,
+            FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_SYSTEM, FILE_DISPOSITION_FLAG_DELETE,
+            FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+            FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_NO_BUFFERING, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
+            FILE_INFO_BY_HANDLE_CLASS, FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES, FileDispositionInfo,
+            FileDispositionInfoEx, FileIdInfo, FindClose, FindFirstStreamW, FindNextStreamW,
+            FindStreamInfoStandard, GetDiskFreeSpaceExW, GetFileInformationByHandle,
+            GetFileInformationByHandleEx, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+            MoveFileExW, SetFileAttributesW, SetFileInformationByHandle, WIN32_FIND_STREAM_DATA,
+        },
     },
 };
+
+use super::disk::Patience;
 
 /// `path` in the `\\?\` form, which has no length limit and is taken as it is
 /// written: without it Windows reads `a.jpg.` as `a.jpg`, another file.
@@ -82,9 +93,29 @@ fn done(result: i32) -> io::Result<()> {
 /// `CrossesDevices` when it is on another drive. `through` waits for the disk.
 pub(super) fn rename_new(from: &Path, to: &Path, through: bool) -> io::Result<()> {
     let flags = if through { MOVEFILE_WRITE_THROUGH } else { 0 };
-    let (from, to) = (wide(from), wide(to));
+    let created = created(from);
+    let (old, new) = (wide(from), wide(to));
     // SAFETY: both are NUL-terminated and outlive the call.
-    done(unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) })
+    done(unsafe { MoveFileExW(old.as_ptr(), new.as_ptr(), flags) })?;
+    keep_created(created, to);
+    Ok(())
+}
+
+fn created(path: &Path) -> Option<SystemTime> {
+    std::fs::symlink_metadata(path).ok()?.created().ok()
+}
+
+/// A file that takes the name another one had until a moment ago also gets the
+/// time that one was created: NTFS and FAT think a program is saving it anew.
+fn keep_created(time: Option<SystemTime>, path: &Path) {
+    let Some(time) = time else { return };
+    if created(path) != Some(time) {
+        let _ = OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .and_then(|file| file.set_times(FileTimes::new().set_created(time)));
+    }
 }
 
 /// Replaces `to`. Only for dupe's own records.
@@ -108,11 +139,19 @@ pub(super) fn can_remove(_path: &Path) -> io::Result<()> {
 /// Opens a file to copy it and then delete it. Nobody can write to it, rename
 /// it or delete it until the handle closes, so what is deleted is what was copied.
 pub(super) fn open_source(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
+    // Not with FILE_FLAG_OPEN_REPARSE_POINT: it goes past the driver that puts
+    // a deduplicated file together, so what is read is not the photo, and
+    // reading it a second time to compare gives the same.
+    let source = OpenOptions::new()
         .access_mode(GENERIC_READ | DELETE)
         .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
+        .open(path)?;
+    // A link that took the file's place was followed, and a file that OneDrive
+    // has emptied since would be downloaded.
+    if !std::fs::symlink_metadata(path)?.is_file() || is_cloud_only(&source.metadata()?) {
+        return Err(super::disk::changed());
+    }
+    Ok(source)
 }
 
 /// Opens a copy that was just written, to read what the drive holds and not what memory does.
@@ -126,25 +165,48 @@ pub(super) fn open_uncached(path: &Path) -> io::Result<File> {
 
 /// Deletes the open file, through the handle that kept everyone else out.
 pub(super) fn remove_source(source: File, before: &Metadata, path: &Path) -> io::Result<()> {
-    let delete = || {
-        let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
-        // SAFETY: the handle is open and the size is that of the struct pointed to.
-        done(unsafe {
-            SetFileInformationByHandle(
-                source.as_raw_handle() as _,
-                FileDispositionInfo,
-                (&raw const info).cast(),
-                size_of::<FILE_DISPOSITION_INFO>() as u32,
-            )
-        })
+    // This way the name is free at once, though an indexer may still read the
+    // file, and read-only is no obstacle.
+    let now = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE
+            | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+            | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     };
-    let attributes = before.file_attributes();
-    if attributes & FILE_ATTRIBUTE_READONLY == 0 {
-        return delete();
+    if set_information(&source, FileDispositionInfoEx, &now).is_ok() {
+        return Ok(());
     }
-    set_attributes(path, attributes & !FILE_ATTRIBUTE_READONLY)?;
-    delete().inspect_err(|_| {
-        let _ = set_attributes(path, attributes);
+    // FAT drives, many network drives and older versions of Windows only know this one.
+    let attributes = before.file_attributes();
+    let read_only = attributes & FILE_ATTRIBUTE_READONLY != 0;
+    if read_only {
+        set_attributes(path, attributes & !FILE_ATTRIBUTE_READONLY)?;
+    }
+    let last = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    Patience::new()
+        .retry(|| set_information(&source, FileDispositionInfo, &last))
+        .map_err(|error| {
+            if read_only {
+                let _ = set_attributes(path, attributes);
+            }
+            // The handle has the right to delete, so what is left is a program
+            // that has the file mapped. It shows a photo without holding it open.
+            if is_denied_for_now(&error) {
+                io::Error::from_raw_os_error(ERROR_USER_MAPPED_FILE as i32)
+            } else {
+                error
+            }
+        })
+}
+
+fn set_information<T>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS, info: &T) -> io::Result<()> {
+    // SAFETY: the handle is open, and `class` is the one that `T` is for.
+    done(unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle() as _,
+            class,
+            (&raw const *info).cast(),
+            size_of::<T>() as u32,
+        )
     })
 }
 
@@ -174,6 +236,51 @@ fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
 
 pub(super) fn keep_attributes(from: &Metadata, to: &Path) {
     let _ = set_attributes(to, from.file_attributes());
+}
+
+/// Copies what a file holds beside its content: the comments that Windows XP
+/// added to a picture this way, where it was downloaded from. As in Explorer,
+/// they are lost on a drive that cannot keep them.
+pub(super) fn copy_streams(from: &Path, to: &Path) {
+    let mut found = WIN32_FIND_STREAM_DATA {
+        StreamSize: 0,
+        cStreamName: [0; 296],
+    };
+    let path = wide(from);
+    // SAFETY: the path is NUL-terminated, and `found` is what this level fills.
+    let search = unsafe {
+        FindFirstStreamW(
+            path.as_ptr(),
+            FindStreamInfoStandard,
+            (&raw mut found).cast(),
+            0,
+        )
+    };
+    if search == INVALID_HANDLE_VALUE {
+        return;
+    }
+    loop {
+        // `:name:$DATA`, and `::$DATA` for the content.
+        let name = found.cStreamName.split(|unit| *unit == 0).next();
+        let name = OsString::from_wide(name.unwrap_or_default());
+        let text = name.to_string_lossy();
+        // The second is a compressed file's content, which reading unpacks.
+        if !text.starts_with("::") && !text.starts_with(":WofCompressedData:") {
+            let of = |file: &Path| {
+                let mut path = file.as_os_str().to_os_string();
+                path.push(&name);
+                path
+            };
+            let _ = File::open(of(from))
+                .and_then(|mut from| io::copy(&mut from, &mut File::create_new(of(to))?));
+        }
+        // SAFETY: the search is open, and `found` is as above.
+        if unsafe { FindNextStreamW(search, (&raw mut found).cast()) } == 0 {
+            break;
+        }
+    }
+    // SAFETY: the search is open, and not used again.
+    unsafe { FindClose(search) };
 }
 
 pub(super) fn with_created(times: FileTimes, from: &Metadata) -> FileTimes {
@@ -217,12 +324,20 @@ pub(super) fn identity(path: &Path) -> io::Result<Option<(u64, u128)>> {
 }
 
 pub(super) fn free_space(folder: &Path) -> Option<u64> {
-    let folder = wide(folder);
+    // A network path has to end in a separator here.
+    let folder = wide(&folder.join(""));
     let mut free = 0;
-    let none = std::ptr::null_mut();
     // SAFETY: the path is NUL-terminated, and the other two may be null.
-    done(unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), &mut free, none, none) }).ok()?;
+    done(unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), &mut free, null_mut(), null_mut()) })
+        .ok()?;
     Some(free)
+}
+
+/// `unit` as NTFS, FAT and exFAT compare names: by a table with one unit for
+/// each. It is not Unicode's: "ı", "ſ" and "µ" have no upper case in it.
+pub(super) fn upper(unit: u16) -> u16 {
+    // SAFETY: a number in and a number out.
+    unsafe { RtlUpcaseUnicodeChar(unit) }
 }
 
 /// OneDrive's Files On-Demand: the name is here and the content is not.

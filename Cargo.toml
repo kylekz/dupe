@@ -15,6 +15,7 @@ nsh-base = "0.11.0"
 env_logger = "0.11"
 log = "0.4"
 dirs = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { version = "0.11.0", default-features = false, features = ["svg", "net"] }
@@ -24,8 +25,18 @@ nsh-platform-macos = { version = "0.11.0", default-features = false, features = 
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { version = "0.11.0", default-features = false, features = ["svg", "net"] }
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 nsh-engine = "0.11.0"
 nsh-testing = "0.11.0"
+tempfile = "3.27.0"

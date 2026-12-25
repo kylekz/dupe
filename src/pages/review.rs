@@ -3,7 +3,6 @@ mod rules;
 mod sheet;
 mod strips;
 
-use dupe_core::MatchLevel;
 use nsh_core::prelude::*;
 
 use self::{rules::rules_panel, strips::strips};
@@ -74,78 +73,19 @@ pub fn Review() -> impl IntoElement {
                     )
                     .child(trash_button(store)),
             ),
-        when(
-            move || store.report(|r| r.groups.is_empty()).unwrap_or(false),
-            move || nothing_found(store),
-        )
-        .otherwise(move || {
-            view()
-                .flex_1()
-                .flex_row()
-                .child(rules_panel(store, panel_width))
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .child(strips(store, panel_width))
-                        .child(footer(store)),
-                )
-        }),
+        view()
+            .flex_1()
+            .flex_row()
+            .child(rules_panel(store, panel_width))
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(strips(store, panel_width))
+                    .child(footer(store)),
+            ),
         None,
     )
-}
-
-/// The scan found no copies.
-fn nothing_found(store: Store) -> impl IntoElement {
-    let looked = move || {
-        let files = store.report(|r| r.scanned).unwrap_or(0);
-        format!(
-            "Dupe looked at {} in {}.",
-            format::plural(files, "file"),
-            store.folder_label()
-        )
-    };
-    let advice = move || match store.setting(|s| s.level) {
-        MatchLevel::Identical => {
-            "Only identical files were looked for. A new scan can also match resized and re-saved ones."
-        }
-        MatchLevel::Resaved => {
-            "Bursts and second tries are not counted. A new scan can look for similar shots too."
-        }
-        MatchLevel::Similar => "Nothing in it looks like anything else.",
-    };
-    let notes = computed(move || store.report(|r| strips::left_out(r)).unwrap_or_default());
-    view()
-        .flex_1()
-        .items_center()
-        .justify_center()
-        .gap(px(8.0))
-        .p(px(24.0))
-        .child(
-            text("No duplicates found")
-                .type_display()
-                .role(AccessibilityRole::Header)
-                .text_center(),
-        )
-        .child(text(looked).text_center())
-        .child(text(advice).text_color(muted).text_center())
-        .child(when(
-            move || notes.with(|n| !n.is_empty()),
-            move || {
-                text(move || notes.get())
-                    .text_color(muted)
-                    .text_center()
-                    .max_w(px(560.0))
-            },
-        ))
-        .child(
-            button()
-                .label("New scan")
-                .variant(ButtonVariant::Primary)
-                .size(ButtonSize::Large)
-                .mt(px(14.0))
-                .on_press(move || store.new_scan()),
-        )
 }
 
 /// What the move will do, or did, and its button.

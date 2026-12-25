@@ -2,8 +2,12 @@
 //! what may be dropped on it.
 
 use nsh_core::{
-    desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes, WindowProgress},
-    element::desktop::window as app_window,
+    desktop::{
+        QuitRequestOptions, TitleBarOptions, TitleBarStyle, WindowAttributes, WindowProgress,
+    },
+    element::desktop::{
+        on_app_quit, on_quit_request, set_quit_request_options, window as app_window,
+    },
     prelude::*,
 };
 
@@ -13,11 +17,19 @@ use crate::{
     ui::*,
 };
 
+/// Files are being dragged over the window, in context for its pages.
+#[derive(Clone, Copy)]
+pub struct Dragging(pub Signal<bool>);
+
 /// The application's root component.
 #[component]
 pub fn App() -> impl IntoElement {
     let store = make_store();
     provide_context(store);
+    // Ctrl+Q, and shutting Windows down: files on their way get there first.
+    set_quit_request_options(QuitRequestOptions::default().system(true));
+    on_quit_request(move || store.quit_when_done());
+    on_app_quit(move || store.before_quit());
     app_window()
         .id("main")
         .title("Dupe")
@@ -91,7 +103,17 @@ fn Shell() -> impl IntoElement {
     // The review stays as it was, scrolled where it was, while the user
     // compares one group or looks in the trash folder.
     let reviewing = move || page.get() == Page::Review;
+    // Going from one group to the next keeps the comparison and changes its group.
+    let shown = computed(move || match page.get() {
+        Page::Compare(_) => Page::Compare(0),
+        page => page,
+    });
+    let compared = move || match page.get() {
+        Page::Compare(group) => group as u32,
+        _ => 0,
+    };
     let dragging = signal(false);
+    provide_context(Dragging(dragging));
     view()
         .flex_1()
         .relative()
@@ -112,11 +134,11 @@ fn Shell() -> impl IntoElement {
                     .child(pages::review())
             },
         ))
-        .child(dynamic(move || match page.get() {
+        .child(dynamic(move || match shown.get() {
             Page::Start => Some(pages::start().into_element()),
             Page::Scanning => Some(pages::scanning().into_element()),
             Page::Review => None,
-            Page::Compare(group) => Some(pages::compare().group(group as u32).into_element()),
+            Page::Compare(_) => Some(pages::compare().group(compared).into_element()),
             Page::Trash => Some(pages::trash().into_element()),
             #[cfg(debug_assertions)]
             Page::Gallery => Some(pages::gallery().into_element()),
@@ -127,7 +149,11 @@ fn Shell() -> impl IntoElement {
             move || store.notice().is_some(),
             move || notice(store),
         ))
-        .child(when(dragging, drop_hint))
+        // The new scan's page shows it in its folder box.
+        .child(when(
+            move || dragging.get() && page.get() != Page::Start,
+            drop_hint,
+        ))
 }
 
 /// The main commands' keys. Each does what its button does.

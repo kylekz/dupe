@@ -69,6 +69,8 @@ pub struct CheckboxProps {
     pub checked: Prop<bool>,
     /// Shown beside the box; pressing it counts.
     pub label: Prop<SharedString>,
+    /// A line under the label, which is semibold with one, as a radio's.
+    pub note: Prop<Option<SharedString>>,
     #[prop(default)]
     pub disabled: Prop<bool>,
 }
@@ -115,11 +117,24 @@ pub fn Checkbox(props: CheckboxProps, cx: Scope<CheckboxEvent>) -> impl IntoElem
                 .opacity(move || if props.checked.get() { 1.0_f32 } else { 0.0 })
                 .child(icon(IconName::Check, 13.0)),
         )
-        .child(text(props.label).flex_shrink(1.0))
+        .child(if props.note.with_untracked(Option::is_some) {
+            labels(props.label, props.note, false).into_element()
+        } else {
+            text(props.label).flex_shrink(1.0).into_element()
+        })
 }
 
-/// The circle of a radio: a ring, and a dot while `checked`.
-fn dot(checked: Prop<bool>) -> impl IntoElement {
+/// The circle of a radio, beside a first line of text `line` tall at any text size.
+fn dot(checked: Prop<bool>, line: f32) -> impl IntoElement {
+    view()
+        .flex_none()
+        .justify_center()
+        .h(move || px(line * font_scale().max(1.0)))
+        .child(ring_and_dot(checked))
+}
+
+/// A ring, and a dot in it while `checked`.
+fn ring_and_dot(checked: Prop<bool>) -> impl IntoElement {
     view()
         .size(px(18.0))
         .flex_none()
@@ -180,7 +195,7 @@ pub fn Radio(props: RadioProps, cx: Scope<RadioEvent>) -> impl IntoElement {
         .text_color(ink)
         .focus_visible(focus_ring)
         .disabled_style(|s| s.opacity(0.45))
-        .child(dot(props.checked))
+        .child(dot(props.checked, 19.0))
         .child(labels(props.label, props.note, false))
 }
 
@@ -266,7 +281,7 @@ pub fn OptionCard(props: OptionCardProps, cx: Scope<OptionCardEvent>) -> impl In
                 .flex_row()
                 .gap(px(10.0))
                 .px(px(6.0))
-                .child(dot(checked))
+                .child(dot(checked, 22.0))
                 .child(labels(props.label, props.note, true)),
         )
 }

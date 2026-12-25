@@ -8,6 +8,7 @@ description = "Scanning, matching, keep rules and trash moves for dupe, with no 
 [dependencies]
 blake3 = "1.8.9"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
+heifer = { version = "1.10.0", default-features = false, features = ["heic", "avif"] }
 imagesize = "0.15.0"
 jpeg-decoder = "0.3.2"
 rayon = "1.12.0"
@@ -20,7 +21,18 @@ proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101.0", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [target."cfg(unix)".dependencies]
 rustix = { version = "1.1.7", features = ["fs"] }
+
+[target."cfg(windows)".dev-dependencies]
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_Storage_CloudFilters",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+] }

@@ -11,6 +11,7 @@ mod overlay;
 mod picture;
 mod press;
 mod progress;
+mod sample;
 mod segmented;
 mod tokens;
 
@@ -23,5 +24,6 @@ pub use overlay::*;
 pub use picture::*;
 pub use press::*;
 pub use progress::*;
+pub use sample::*;
 pub use segmented::*;
 pub use tokens::*;

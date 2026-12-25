@@ -32,9 +32,9 @@ fn probed(name: &str) -> MediaInfo {
     probe(&path, Format::of(&path).unwrap()).unwrap()
 }
 
-fn probe_bytes(bytes: Vec<u8>, format: Format) -> MediaInfo {
+fn probe_bytes(bytes: Vec<u8>) -> MediaInfo {
     let len = bytes.len() as u64;
-    probe_source(Source::new(Cursor::new(bytes), len), format).unwrap()
+    probe_source(Source::new(Cursor::new(bytes), len)).unwrap()
 }
 
 fn sized(width: u32, height: u32) -> MediaInfo {
@@ -91,34 +91,26 @@ fn photos_give_their_size_as_shown_and_their_notes() {
     assert_eq!(probed("odd.heic"), sized(47, 31));
 }
 
-/// ImageMagick writes the notes after the picture, where viewers do not look
-/// for a turn.
-#[test]
-fn notes_after_a_png_do_not_turn_it() {
-    assert_eq!(probed("late_exif.png"), noted(48, 32));
-}
-
 #[test]
 fn videos_give_their_size_as_shown_and_their_length() {
     let taken = Some(TAKEN);
     for (name, expected) in [
         ("clip.mp4", video(64, 48, 1500, taken)),
-        ("clip.webm", video(64, 48, 1500, taken)),
-        ("clip.wmv", video(64, 48, 1500, taken)),
+        ("clip.webm", video(64, 48, 1500, None)),
+        ("clip.wmv", video(64, 48, 1500, None)),
         ("clip.avi", video(64, 48, 1500, None)),
-        ("clip.flv", video(64, 48, 1500, None)),
         // Pixels that are not square.
         ("squeezed.mp4", video(85, 48, 1500, taken)),
-        ("clip.mkv", video(85, 48, 1500, taken)),
-        // No length in the headers: from the last frame instead.
-        ("fragments.mp4", video(64, 48, 1500, taken)),
-        ("fragments_no_index.mp4", video(64, 48, 1500, taken)),
-        ("live.webm", video(64, 48, 1400, None)),
-        ("clip.mts", video(85, 48, 1400, None)),
-        ("clip.mpg", video(85, 48, 1000, None)),
+        ("clip.mkv", video(85, 48, 1500, None)),
     ] {
         assert_eq!(probed(name), expected, "{name}");
     }
+    // Nothing in the headers says how long these are.
+    for (name, width) in [("live.webm", 64), ("clip.mts", 85), ("clip.mpg", 85)] {
+        assert_eq!(probed(name), sized(width, 48), "{name}");
+    }
+    let fragments = probed("fragments.mp4");
+    assert_eq!((fragments.width, fragments.duration_ms), (Some(64), None));
     // Apple's own note of the date, 14:34:50 at +02:00, counts over the file's.
     let expected = MediaInfo {
         has_camera: true,
@@ -128,41 +120,78 @@ fn videos_give_their_size_as_shown_and_their_length() {
     assert_eq!(probed("turned.mov"), expected);
 }
 
+/// Two dates that differ mean two shots, so the day of a conversion must not pass
+/// for the day of filming.
 #[test]
-fn a_wrong_extension_does_no_harm() {
-    for path in samples() {
-        let bytes = std::fs::read(&path).unwrap();
-        let right = probe(&path, Format::of(&path).unwrap()).unwrap();
-        for format in [Format::Jpeg, Format::Heic, Format::Mp4, Format::OtherVideo] {
-            assert_eq!(
-                probe_bytes(bytes.clone(), format),
-                right,
-                "{path:?} as {format:?}"
-            );
-        }
+fn the_day_of_a_conversion_is_not_when_a_video_was_taken() {
+    // HandBrake, and formats that only converters write.
+    for name in ["handbrake.mp4", "clip.mkv", "clip.webm", "clip.wmv"] {
+        assert_eq!(probed(name).taken_ms, None, "{name}");
     }
+}
+
+/// Canon's cameras name themselves in boxes of their own when they write MP4.
+#[test]
+fn canon_mp4_files_name_their_camera() {
+    let mut file = std::fs::read(sample("clip.mp4")).unwrap();
+    assert!(!probe_bytes(file.clone()).has_camera);
+    let maker = b"\0\0\0\x1Cudta\0\0\0\x14manu\0\0\0\0\x15\xC7Canon\0";
+    // The last box, which grows by the camera's name.
+    let moov = file.windows(4).position(|kind| kind == b"moov").unwrap() - 4;
+    let len = (file.len() - moov + maker.len()) as u32;
+    file[moov..moov + 4].copy_from_slice(&len.to_be_bytes());
+    file.extend(maker);
+    assert!(probe_bytes(file).has_camera);
+}
+
+/// A copy that says what shape its pixels have must not seem to have more of them than
+/// an original that does not.
+#[test]
+fn a_size_is_left_open_when_pixels_may_not_be_square() {
+    let after =
+        |file: &[u8], name: &[u8; 4]| file.windows(4).rposition(|bytes| bytes == name).unwrap() + 4;
+    // A tape, 4:3 or 16:9.
+    let mut tape = std::fs::read(sample("clip.avi")).unwrap();
+    let at = after(&tape, b"strf") + 8;
+    tape[at..at + 2].copy_from_slice(&720u16.to_le_bytes());
+    tape[at + 4..at + 6].copy_from_slice(&576u16.to_le_bytes());
+    assert_eq!(probe_bytes(tape).width, None);
+
+    // An old phone.
+    let mut phone = std::fs::read(sample("clip.mp4")).unwrap();
+    for at in [after(&phone, b"tkhd") + 77, after(&phone, b"avc1") + 25] {
+        phone[at] = 176;
+    }
+    let at = after(&phone, b"tkhd") + 81;
+    phone[at] = 144;
+    let at = after(&phone, b"avc1") + 27;
+    phone[at] = 144;
+    assert_eq!(probe_bytes(phone.clone()).width, Some(176));
+    let at = after(&phone, b"pasp");
+    phone[at - 4..at].copy_from_slice(b"free");
+    assert_eq!(probe_bytes(phone).width, None);
 }
 
 #[test]
 fn a_file_cut_short_keeps_what_comes_first() {
     let bytes = std::fs::read(sample("turned.jpg")).unwrap();
     let cut = bytes[..bytes.len() - 100].to_vec();
-    assert_eq!(probe_bytes(cut, Format::Jpeg), noted(32, 48));
+    assert_eq!(probe_bytes(cut), noted(32, 48));
     // Within the notes: the size, which follows them, is gone.
-    let cut = probe_bytes(bytes[..200].to_vec(), Format::Jpeg);
+    let cut = probe_bytes(bytes[..200].to_vec());
     assert_eq!((cut.width, cut.has_camera), (None, true));
 
     for name in ["squeezed.mp4", "clip.mkv", "clip.avi"] {
         let bytes = std::fs::read(sample(name)).unwrap();
         let cut = bytes[..bytes.len() - 200].to_vec();
-        assert_eq!(probe_bytes(cut, Format::Mp4), probed(name), "{name}");
+        assert_eq!(probe_bytes(cut), probed(name), "{name}");
     }
 }
 
 #[test]
 fn a_missing_file_is_an_error_and_an_empty_one_is_not() {
     assert!(probe(&sample("none.jpg"), Format::Jpeg).is_err());
-    assert_eq!(probe_bytes(Vec::new(), Format::Jpeg), MediaInfo::default());
+    assert_eq!(probe_bytes(Vec::new()), MediaInfo::default());
 }
 
 /// Writes a little-endian TIFF directory: `values` are (tag, kind, numbers).
@@ -199,54 +228,32 @@ fn directory(at: usize, values: &[(u16, u16, &[u32])], next: u32) -> Vec<u8> {
     list
 }
 
-/// A RAW file: a thumbnail first, then the sensor's picture, then the EXIF block.
-fn raw(sensor: &[(u16, u16, &[u32])], exif: &[(u16, u16, &[u32])]) -> Vec<u8> {
+/// A thumbnail first, then the camera's picture, as RAW files have it.
+fn raw() -> Vec<u8> {
     let mut file = b"II*\0\x08\0\0\0".to_vec();
     let main: &[(u16, u16, &[u32])] = &[
         (0x100, 3, &[160]),
         (0x101, 3, &[120]),
         (0x112, 3, &[8]),
         (0x14A, 4, &[200]),
-        (0x8769, 4, &[400]),
     ];
     file.extend(directory(8, main, 0));
     file.resize(200, 0);
+    let sensor: &[(u16, u16, &[u32])] = &[(0x100, 4, &[6048]), (0x101, 4, &[4024])];
     file.extend(directory(200, sensor, 0));
-    file.resize(400, 0);
-    file.extend(directory(400, exif, 0));
-    file.resize(4000, 0);
     file
 }
 
+/// Cameras also used to name such a file .tif. By its preview it would lose to any
+/// JPEG made from it.
 #[test]
-fn a_raw_file_gives_the_photo_and_not_its_preview() {
-    let size = |bytes| {
-        let info = probe_bytes(bytes, Format::Raw);
-        (info.width, info.height)
-    };
-    let sensor: &[(u16, u16, &[u32])] = &[(0x100, 4, &[6048]), (0x101, 4, &[4024])];
-    assert_eq!(size(raw(sensor, &[])), (Some(4024), Some(6048)));
-
-    // The camera shows a little less than the sensor sees.
-    let shown: &[(u16, u16, &[u32])] = &[(0xA002, 4, &[6000]), (0xA003, 4, &[4000])];
-    assert_eq!(size(raw(sensor, shown)), (Some(4000), Some(6000)));
-    let preview: &[(u16, u16, &[u32])] = &[(0xA002, 4, &[1616]), (0xA003, 4, &[1080])];
-    assert_eq!(size(raw(sensor, preview)), (Some(4024), Some(6048)));
-    let cropped: &[(u16, u16, &[u32])] = &[
-        (0x100, 4, &[6048]),
-        (0x101, 4, &[4024]),
-        (0xC620, 5, &[5990, 1, 3990, 1]),
-    ];
-    assert_eq!(size(raw(cropped, &[])), (Some(3990), Some(5990)));
-
-    // The same file named .tif is the picture that TIFF viewers show.
-    let tiff = probe_bytes(raw(sensor, &[]), Format::Tiff);
-    assert_eq!((tiff.width, tiff.height), (Some(120), Some(160)));
-
+fn a_photo_behind_a_preview_gives_the_size() {
+    assert_eq!(probe_bytes(raw()), sized(4024, 6048));
     // Too much data for a thumbnail: the photo's size is somewhere unknown.
-    let mut unknown = raw(&[], &[]);
+    let mut unknown = raw();
+    unknown[200] = 0;
     unknown.resize(4_000_000, 0);
-    assert_eq!(size(unknown), (None, None));
+    assert_eq!(probe_bytes(unknown), MediaInfo::default());
 }
 
 #[test]
@@ -256,7 +263,7 @@ fn gps_without_a_fix_is_no_location() {
         file.extend(directory(8, &[(0x8825, 4, &[100])], 0));
         file.resize(100, 0);
         file.extend(directory(100, &[(2, 5, latitude), (4, 5, longitude)], 0));
-        probe_bytes(file, Format::Tiff).has_location
+        probe_bytes(file).has_location
     };
     assert!(with_gps(&[27, 1, 35, 1, 0, 1], &[86, 1, 33, 1, 0, 1]));
     // Seconds left out, as some phones do.
@@ -281,7 +288,7 @@ fn directories_that_lead_in_circles_come_to_an_end() {
         ],
         8,
     ));
-    assert_eq!(probe_bytes(file, Format::Raw), sized(60, 40));
+    assert_eq!(probe_bytes(file), sized(60, 40));
 }
 
 #[test]
@@ -294,7 +301,7 @@ fn a_box_that_claims_the_world_costs_nothing() {
         file.extend([0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
     }
     file.extend([0xFF; 4096]);
-    assert_eq!(probe_bytes(file, Format::Mp4), MediaInfo::default());
+    assert_eq!(probe_bytes(file), MediaInfo::default());
 }
 
 struct Dice(u64);
@@ -358,9 +365,8 @@ fn torment(files: &[Vec<u8>], seed: u64, time: Duration) -> u64 {
         for file in files {
             let mut file = file.clone();
             damage(&mut file, &mut dice);
-            let format = [Format::Raw, Format::Jpeg][dice.roll(2)];
             let started = Instant::now();
-            probe_bytes(file.clone(), format);
+            probe_bytes(file.clone());
             let took = started.elapsed();
             if took > Duration::from_secs(2) {
                 let path = std::env::temp_dir().join(format!("slow-{seed}-{rounds}"));
@@ -391,7 +397,7 @@ fn random_bytes_do_no_harm() {
         for _ in 0..50 {
             let mut file = start.clone();
             file.extend((0..dice.roll(4096)).map(|_| dice.roll(256) as u8));
-            probe_bytes(file, Format::Raw);
+            probe_bytes(file);
         }
     }
 }

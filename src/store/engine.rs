@@ -4,22 +4,32 @@
 
 use std::{
     collections::HashMap,
-    io,
+    fs, io,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, OnceLock},
-    time::UNIX_EPOCH,
+    thread,
+    time::{Duration, UNIX_EPOCH},
 };
 
 use dupe_core::{
-    Format, MediaFile, MediaInfo, ScanReport,
+    Format, MediaFile, ScanReport,
     plan::{Picks, Plan, build_plan},
+    probe::probe,
     rules::RuleSet,
     scan::ScanOptions,
     session::{Progress, ScanError, run_scan},
     settings::{FolderSettings, Settings},
     thumbs,
-    trash::{self, Batch, Journal, MoveRequest, NameProblem, RenameRequest, Report, TrashPlace},
+    trash::{
+        self, Batch, Journal, MoveRequest, NameProblem, PlaceProblem, RenameRequest, Report,
+        TrashPlace,
+    },
     video::Ffmpeg,
+};
+
+use super::{
+    cache,
+    ready::{FolderProblem, look_at_folder},
 };
 
 pub trait Engine: Send + Sync {
@@ -28,6 +38,13 @@ pub trait Engine: Send + Sync {
     /// What dupe remembers of `folder`. Quick: called on the UI's thread.
     fn settings_of(&self, folder: &Path) -> FolderSettings;
     fn remember(&self, folder: &Path, settings: &FolderSettings) -> io::Result<()>;
+
+    /// Whether `folder` can be scanned.
+    fn check_folder(&self, folder: &Path) -> Result<(), FolderProblem>;
+    /// Whether files of `root` can go to `place`.
+    fn check_place(&self, root: &Path, place: &TrashPlace) -> Result<(), PlaceProblem>;
+    /// Whether re-saved videos can be compared here.
+    fn has_ffmpeg(&self) -> bool;
 
     fn scan(&self, options: &ScanOptions, progress: &Progress) -> Result<ScanReport, ScanError>;
     fn plan(&self, report: &ScanReport, rules: &RuleSet, picks: &Picks) -> Plan;
@@ -54,17 +71,34 @@ pub trait Engine: Send + Sync {
     /// A preview file of the picture or video at `path`, at most `max_side`
     /// wide or tall; `None` when dupe cannot show it.
     fn preview(&self, path: &Path, max_side: u32) -> Option<PathBuf>;
+    /// Removes previews that were not used for long, when there are many.
+    fn tidy_previews(&self) {}
 }
 
 /// `dupe_core`, with its files in nsh's folders for the app.
 pub struct CoreEngine {
     settings_file: Option<PathBuf>,
-    settings: Mutex<Settings>,
+    remembered: Mutex<Remembered>,
     journal: Option<PathBuf>,
     previews: PathBuf,
     ffmpeg: OnceLock<Option<Ffmpeg>>,
-    /// Whether a path exists, asked again for every change of a rule.
-    exists: Mutex<HashMap<PathBuf, bool>>,
+    seen: Mutex<Seen>,
+}
+
+#[derive(Default)]
+struct Remembered {
+    settings: Settings,
+    /// Changes that are not on disk yet: what could not be saved is tried
+    /// again with the next change.
+    unsaved: Vec<(PathBuf, FolderSettings)>,
+}
+
+/// Which paths exist, asked again for every change of a rule.
+#[derive(Default)]
+struct Seen {
+    exists: HashMap<PathBuf, bool>,
+    /// Counts the times the disk changed.
+    round: u64,
 }
 
 impl CoreEngine {
@@ -77,13 +111,16 @@ impl CoreEngine {
             .unwrap_or_default();
         Self {
             settings_file,
-            settings: Mutex::new(settings),
+            remembered: Mutex::new(Remembered {
+                settings,
+                unsaved: Vec::new(),
+            }),
             journal: data.map(|dir| dir.join("moves")),
             previews: cache
                 .unwrap_or_else(|| std::env::temp_dir().join("dupe"))
                 .join("previews"),
             ffmpeg: OnceLock::new(),
-            exists: Mutex::default(),
+            seen: Mutex::default(),
         }
     }
 
@@ -94,34 +131,103 @@ impl CoreEngine {
         }
     }
 
-    fn settings(&self) -> MutexGuard<'_, Settings> {
-        self.settings.lock().unwrap_or_else(|e| e.into_inner())
+    fn remembered(&self) -> MutexGuard<'_, Remembered> {
+        self.remembered.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    fn seen(&self) -> MutexGuard<'_, Seen> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether something has the name `path`: a file, a folder or a broken
+    /// link. What cannot be told counts as there, so no file gets that name.
+    fn exists(&self, path: &Path) -> bool {
+        let round = {
+            let seen = self.seen();
+            if let Some(exists) = seen.exists.get(path) {
+                return *exists;
+            }
+            seen.round
+        };
+        // Not under the lock: a network drive can take its time, and the UI's
+        // thread waits for the same lock in `disk_changed`.
+        let asked = fs::symlink_metadata(path);
+        let exists = !asked.is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        let mut seen = self.seen();
+        if seen.round == round {
+            seen.exists.insert(path.to_owned(), exists);
+        }
+        exists
+    }
+}
+
+/// Waits for its turn among windows that write the same file. A drive that
+/// cannot lock, or a window that hangs, is no reason not to save.
+fn turn(lock: &Path) -> Option<fs::File> {
+    let mut options = fs::File::options();
+    let file = options.create(true).truncate(false).write(true).open(lock);
+    let file = file.ok()?;
+    for _ in 0..100 {
+        match file.try_lock() {
+            Err(fs::TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(20)),
+            _ => break,
+        }
+    }
+    Some(file)
 }
 
 impl Engine for CoreEngine {
     fn last_folder(&self) -> Option<PathBuf> {
-        self.settings().last_folder.clone()
+        self.remembered().settings.last_folder.clone()
     }
 
     fn settings_of(&self, folder: &Path) -> FolderSettings {
-        self.settings().of(folder)
+        self.remembered().settings.of(folder)
     }
 
     fn remember(&self, folder: &Path, settings: &FolderSettings) -> io::Result<()> {
-        let all = {
-            let mut all = self.settings();
-            all.set(folder, settings.clone());
-            all.last_folder = Some(folder.to_owned());
-            all.clone()
+        let unsaved = {
+            let mut remembered = self.remembered();
+            remembered.settings.set(folder, settings.clone());
+            remembered.settings.last_folder = Some(folder.to_owned());
+            remembered.unsaved.retain(|(other, _)| other != folder);
+            let change = (folder.to_owned(), settings.clone());
+            remembered.unsaved.push(change);
+            remembered.unsaved.clone()
         };
         let Some(file) = &self.settings_file else {
             return Ok(());
         };
         if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir)?;
+            fs::create_dir_all(dir)?;
         }
-        all.save(file)
+        // Only what changed here is written: another window may have saved
+        // other folders since this one read the file.
+        let _turn = turn(&file.with_extension("lock"));
+        let mut all = Settings::load(file);
+        if all == Settings::default() {
+            // Gone or damaged: this window still knows what it said.
+            all = self.remembered().settings.clone();
+        }
+        for (folder, settings) in &unsaved {
+            all.set(folder, settings.clone());
+            all.last_folder = Some(folder.clone());
+        }
+        all.save(file)?;
+        (self.remembered().unsaved).retain(|change| !unsaved.contains(change));
+        Ok(())
+    }
+
+    fn check_folder(&self, folder: &Path) -> Result<(), FolderProblem> {
+        look_at_folder(folder)
+    }
+
+    fn check_place(&self, root: &Path, place: &TrashPlace) -> Result<(), PlaceProblem> {
+        trash::check_place(root, place)
+    }
+
+    fn has_ffmpeg(&self) -> bool {
+        self.ffmpeg.get_or_init(Ffmpeg::find).is_some()
     }
 
     fn scan(&self, options: &ScanOptions, progress: &Progress) -> Result<ScanReport, ScanError> {
@@ -129,23 +235,13 @@ impl Engine for CoreEngine {
     }
 
     fn plan(&self, report: &ScanReport, rules: &RuleSet, picks: &Picks) -> Plan {
-        build_plan(report, rules, picks, &|path| {
-            let mut known = self.exists.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(exists) = known.get(path) {
-                return *exists;
-            }
-            // Anything there takes the name, a broken link too.
-            let exists = std::fs::symlink_metadata(path).is_ok();
-            known.insert(path.to_owned(), exists);
-            exists
-        })
+        build_plan(report, rules, picks, &|path| self.exists(path))
     }
 
     fn disk_changed(&self) {
-        self.exists
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        let mut seen = self.seen();
+        seen.exists.clear();
+        seen.round += 1;
     }
 
     fn check_name(&self, name: &str) -> Result<(), NameProblem> {
@@ -194,7 +290,7 @@ impl Engine for CoreEngine {
 
     fn preview(&self, path: &Path, max_side: u32) -> Option<PathBuf> {
         let format = Format::of(path)?;
-        let metadata = std::fs::metadata(path).ok()?;
+        let metadata = fs::metadata(path).ok()?;
         let modified_ms = metadata
             .modified()
             .ok()
@@ -208,10 +304,18 @@ impl Engine for CoreEngine {
             format,
             size: metadata.len(),
             modified_ms,
-            info: MediaInfo::default(),
+            // A video's picture is from a moment in it, so its length matters.
+            // This also turns down a file that is only in the cloud by now.
+            info: probe(path, format).ok()?,
         };
-        std::fs::create_dir_all(&self.previews).ok()?;
+        fs::create_dir_all(&self.previews).ok()?;
         let ffmpeg = self.ffmpeg.get_or_init(Ffmpeg::find).as_ref();
-        thumbs::preview(&file, max_side, &self.previews, ffmpeg)
+        let preview = thumbs::preview(&file, max_side, &self.previews, ffmpeg)?;
+        cache::used(&preview);
+        Some(preview)
+    }
+
+    fn tidy_previews(&self) {
+        cache::tidy(&self.previews, cache::LIMIT);
     }
 }

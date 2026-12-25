@@ -1,49 +1,67 @@
 //! The engine's plan, with what earlier clean-ups of the same scan already did.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
 
 use dupe_core::{
     FileId, GroupId, ScanReport,
     plan::{Plan, PlannedMove},
     rules::{DecidedBy, Outcome, Rule},
-    trash::{Batch, EntryState},
+    trash::{Batch, EntryState, Report},
 };
 
 /// What moved since the scan. The report still lists every file where the scan found it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Done {
-    /// Files now in a trash folder.
-    pub gone: HashSet<FileId>,
-    /// Kept files that lost their copy mark, with their new path.
-    pub renamed: HashMap<FileId, std::path::PathBuf>,
+    /// Files now in a trash folder, and where they are there.
+    pub gone: HashMap<FileId, PathBuf>,
+    /// Files under another name than the scan found, with their new path: kept
+    /// ones that lost their copy mark, and ones that came back beside their old name.
+    pub renamed: HashMap<FileId, PathBuf>,
     /// Groups with a file gone keep the decision that moved it: a rule
     /// changed later must not pick a copy that is no longer there.
     pub settled: HashMap<GroupId, Outcome>,
 }
 
 impl Done {
+    /// Every file of the report that is not where the scan found it, and where it is.
+    pub fn moved(&self) -> HashMap<FileId, PathBuf> {
+        let mut moved = self.renamed.clone();
+        moved.extend(self.gone.clone());
+        moved
+    }
+
+    /// Where `file` is, or was when it went to the trash folder.
+    fn place<'a>(&'a self, report: &'a ScanReport, file: FileId) -> &'a Path {
+        match self.renamed.get(&file) {
+            Some(path) => path,
+            None => &report.files[file].path,
+        }
+    }
+
     /// Takes in a clean-up of `report` that followed `plan`.
     pub fn add(&mut self, report: &ScanReport, plan: &Plan, batch: &Batch) {
-        let ids: HashMap<_, _> = report
-            .files
-            .iter()
-            .enumerate()
-            .map(|(id, file)| (file.path.as_path(), id))
+        // By where they are now: one kept can have the old name of one that went.
+        let ids: HashMap<_, _> = (0..report.files.len())
+            .filter(|id| !self.gone.contains_key(id))
+            .map(|id| (self.place(report, id).to_owned(), id))
             .collect();
         for entry in &batch.entries {
             if entry.state == EntryState::InTrash
-                && let Some(id) = ids.get(entry.original.as_path())
+                && let Some(id) = ids.get(&entry.original)
             {
-                self.gone.insert(*id);
+                self.gone.insert(*id, entry.trashed.clone());
             }
         }
         for renamed in &batch.renamed {
-            if let Some(id) = ids.get(renamed.from.as_path()) {
+            if let Some(id) = ids.get(&renamed.from) {
                 self.renamed.insert(*id, renamed.to.clone());
             }
         }
         for (id, group) in report.groups.iter().enumerate() {
-            if group.files.iter().any(|f| self.gone.contains(f))
+            if group.files.iter().any(|f| self.gone.contains_key(f))
                 && let Some(outcome) = plan.outcomes.get(id)
             {
                 self.settled.entry(id).or_insert_with(|| outcome.clone());
@@ -51,36 +69,49 @@ impl Done {
         }
     }
 
-    /// Takes back what a restore undid: `before` and `after` are the same
-    /// clean-up as recorded before and after it (`None`: nothing of it is left).
-    pub fn take_back(&mut self, report: &ScanReport, before: &Batch, after: Option<&Batch>) {
-        let still = |path: &std::path::Path| {
-            after.is_some_and(|b| {
-                b.entries
-                    .iter()
-                    .any(|e| e.state == EntryState::InTrash && e.original == path)
-            })
-        };
-        let back: HashSet<_> = before
-            .entries
+    /// Takes in a restore, and answers with the files of `report` that are
+    /// back. While others of their group are gone they stay where they are,
+    /// as what the user put back is not to go again.
+    pub fn take_back(&mut self, report: &ScanReport, restored: &Report) -> Vec<FileId> {
+        let trashed: HashSet<_> = restored.done.iter().collect();
+        let mut back: Vec<_> = self
+            .gone
             .iter()
-            .map(|e| e.original.as_path())
-            .filter(|path| !still(path))
+            .filter(|(_, path)| trashed.contains(path))
+            .map(|(id, _)| *id)
             .collect();
-        self.gone
-            .retain(|id| !back.contains(report.files[*id].path.as_path()));
-        let unnamed: HashSet<_> = before
-            .renamed
-            .iter()
-            .filter(|r| !after.is_some_and(|b| b.renamed.contains(r)))
-            .map(|r| r.to.as_path())
-            .collect();
-        self.renamed
-            .retain(|_, path| !unnamed.contains(path.as_path()));
+        back.sort_unstable();
+        for &id in &back {
+            self.gone.remove(&id);
+            let old = self.place(report, id).to_owned();
+            if let Some(now) = restored.elsewhere.iter().find(|e| e.from == old) {
+                self.renamed.insert(id, now.to.clone());
+            } else {
+                // A kept file that had this name got its own back first.
+                self.renamed
+                    .retain(|other, path| *other == id || !is_same(path, &old));
+            }
+        }
         let gone = &self.gone;
-        self.settled
-            .retain(|id, _| report.groups[*id].files.iter().any(|f| gone.contains(f)));
+        self.settled.retain(|id, outcome| {
+            let files = &report.groups[*id].files;
+            if let Outcome::Keep { files: kept, by } = outcome {
+                let before = kept.len();
+                kept.extend(files.iter().filter(|f| back.binary_search(f).is_ok()));
+                if kept.len() > before {
+                    *by = DecidedBy::You;
+                }
+            }
+            files.iter().any(|f| gone.contains_key(f))
+        });
+        back
     }
+}
+
+/// Whether two full paths are one, as Windows compares them.
+fn is_same(a: &Path, b: &Path) -> bool {
+    a == b
+        || cfg!(windows) && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
 /// A plan with the lookups the screens need.
@@ -102,19 +133,29 @@ impl Planned {
                     *slot = outcome.clone();
                 }
             }
-            let mut moves = Vec::new();
-            for (id, group) in report.groups.iter().enumerate() {
-                if let Some(Outcome::Keep { files, .. }) = plan.outcomes.get(id) {
-                    moves.extend(
-                        group
-                            .files
-                            .iter()
-                            .filter(|f| !files.contains(f) && !done.gone.contains(f))
-                            .map(|f| PlannedMove {
-                                file: *f,
-                                kept: files[0],
-                            }),
-                    );
+            // No file should be in two groups. If one is, staying in either wins.
+            let staying: HashSet<_> = report
+                .groups
+                .iter()
+                .zip(&plan.outcomes)
+                .flat_map(|(group, outcome)| match outcome {
+                    Outcome::Keep { files, .. } => files,
+                    Outcome::Undecided => &group.files,
+                })
+                .copied()
+                .collect();
+            let mut moving = HashSet::new();
+            plan.moves.clear();
+            for (group, outcome) in report.groups.iter().zip(&plan.outcomes) {
+                if let Outcome::Keep { files, .. } = outcome
+                    && let Some(&kept) = files.first()
+                {
+                    let goes = |f: &&FileId| {
+                        !staying.contains(*f) && !done.gone.contains_key(*f) && moving.insert(**f)
+                    };
+                    let files = group.files.iter().filter(goes);
+                    plan.moves
+                        .extend(files.map(|&file| PlannedMove { file, kept }));
                 }
             }
             let settled: HashSet<_> = done
@@ -123,7 +164,6 @@ impl Planned {
                 .flat_map(|id| &report.groups[*id].files)
                 .collect();
             plan.renames.retain(|r| !settled.contains(&r.file));
-            plan.moves = moves;
             plan.bytes = plan.moves.iter().map(|m| report.files[m.file].size).sum();
             plan.undecided = plan
                 .outcomes
@@ -156,8 +196,6 @@ impl Planned {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
-
     use dupe_core::{
         Format, Group, MatchLevel, MediaFile, MediaInfo,
         plan::PlannedRename,
@@ -244,7 +282,7 @@ mod tests {
         let mut done = Done::default();
         // One of the two copies could not be moved.
         done.add(&report, &first, &batch(&["a.jpg"]));
-        assert_eq!(done.gone, HashSet::from([1]));
+        assert_eq!(done.gone, HashMap::from([(1, "/p/!trash/a.jpg".into())]));
         assert_eq!(done.renamed[&0], Path::new("/p/a.jpg"));
 
         // Now the rules would keep the copy that is gone.
@@ -270,23 +308,90 @@ mod tests {
         assert_eq!(planned.decided[&Rule::Resolution], 1);
     }
 
+    fn restored(names: &[&str], elsewhere: &[(&str, &str)]) -> Report {
+        let path = |name: &str| Path::new("/p").join(name);
+        Report {
+            done: names.iter().map(|n| path("!trash").join(n)).collect(),
+            failed: Vec::new(),
+            elsewhere: elsewhere
+                .iter()
+                .map(|(from, to)| Renamed {
+                    from: path(from),
+                    to: path(to),
+                })
+                .collect(),
+        }
+    }
+
     #[test]
     fn undo_opens_the_group_again() {
         let report = report();
         let first = plan(vec![keep(0, Rule::Resolution), Outcome::Undecided], &[]);
-        let moved = batch(&["a.jpg", "a2.jpg"]);
         let mut done = Done::default();
-        done.add(&report, &first, &moved);
-
-        let mut half = moved.clone();
-        half.entries[0].state = EntryState::Restored;
-        half.renamed.clear();
-        done.take_back(&report, &moved, Some(&half));
-        assert_eq!(done.gone, HashSet::from([2]));
+        done.add(&report, &first, &batch(&["a.jpg", "a2.jpg"]));
+        // `a.jpg` had to get its name back from the file kept.
+        assert_eq!(done.take_back(&report, &restored(&["a.jpg"], &[])), [1]);
+        assert_eq!(done.gone.keys().collect::<Vec<_>>(), [&2]);
         assert!(done.renamed.is_empty());
-        assert!(done.settled.contains_key(&0));
-
-        done.take_back(&report, &half, None);
+        assert_eq!(done.take_back(&report, &restored(&["a2.jpg"], &[])), [2]);
         assert_eq!(done, Done::default());
+    }
+
+    #[test]
+    fn a_file_put_back_does_not_go_again_with_the_rest_of_its_group() {
+        let report = report();
+        let first = plan(
+            vec![keep(0, Rule::Resolution), Outcome::Undecided],
+            &[(1, 0), (2, 0)],
+        );
+        let mut done = Done::default();
+        done.add(&report, &first, &batch(&["a.jpg", "a2.jpg"]));
+        done.take_back(&report, &restored(&["a2.jpg"], &[]));
+        let planned = Planned::new(first, &report, &done);
+        assert_eq!(planned.plan.moves, []);
+        assert_eq!(
+            planned.plan.outcomes[0],
+            Outcome::Keep {
+                files: vec![0, 2],
+                by: DecidedBy::You
+            }
+        );
+    }
+
+    #[test]
+    fn names_are_followed_through_moves_and_back() {
+        let report = report();
+        let first = plan(vec![keep(0, Rule::Resolution), Outcome::Undecided], &[]);
+        let mut done = Done::default();
+        // The kept `a (1).jpg` takes the name of `a.jpg`.
+        done.add(&report, &first, &batch(&["a.jpg"]));
+        // Something else has it by the time `a.jpg` comes back.
+        let back = restored(&["a.jpg"], &[("a.jpg", "a (restored).jpg")]);
+        done.take_back(&report, &back);
+        assert_eq!(
+            done.renamed,
+            HashMap::from([(0, "/p/a.jpg".into()), (1, "/p/a (restored).jpg".into())])
+        );
+        // Now the file at `/p/a.jpg` goes, which the scan found elsewhere.
+        done.add(&report, &first, &batch(&["a.jpg"]));
+        assert_eq!(done.gone.keys().collect::<Vec<_>>(), [&0]);
+    }
+
+    #[test]
+    fn a_file_in_two_groups_stays_when_either_keeps_it() {
+        let mut report = report();
+        report.groups[1].files = vec![2, 3, 4];
+        let plan = plan(
+            vec![keep(0, Rule::Resolution), keep(2, Rule::Resolution)],
+            &[],
+        );
+        let done = Done {
+            gone: HashMap::from([(1, "/p/!trash/a.jpg".into())]),
+            settled: HashMap::from([(0, plan.outcomes[0].clone())]),
+            ..Done::default()
+        };
+        let planned = Planned::new(plan, &report, &done);
+        let moves: Vec<_> = planned.plan.moves.iter().map(|m| m.file).collect();
+        assert_eq!(moves, [3, 4]);
     }
 }

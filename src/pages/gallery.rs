@@ -154,6 +154,13 @@ fn choices() -> impl IntoElement {
                 .child(checkbox().label("Not checked"))
                 .child(
                     checkbox()
+                        .label("With a note")
+                        .note("Under the label, as a radio’s")
+                        .checked(checked)
+                        .on_change(flip(checked)),
+                )
+                .child(
+                    checkbox()
                         .label("Checked, disabled")
                         .checked(true)
                         .disabled(true),
@@ -210,8 +217,8 @@ fn choices() -> impl IntoElement {
                             .checked(move || chosen.get() == at)
                             .on_select(move || chosen.set(at))
                             .flex_1()
-                            .child(sample("Exports/dunes_final.png").w(px(138.0)).h(px(92.0)))
-                            .child(sample("Exports/dunes_final.png").w(px(78.0)).h(px(52.0)))
+                            .child(sample_picture(138.0, Framing::WHOLE))
+                            .child(sample_picture(78.0, Framing::WHOLE))
                     })
                     .collect::<Vec<_>>(),
             ),
@@ -268,14 +275,6 @@ fn fields() -> impl IntoElement {
         )
         .child(progress().label("Files read").value(Some(0.545)))
         .child(progress().label("Listing files"))
-}
-
-fn sample(path: &'static str) -> impl IntoElement + Styled {
-    let store = store();
-    let preview = move || store.preview_of(&PathBuf::from(path), 400);
-    thumb()
-        .src(move || preview().src())
-        .failed(move || preview().failed())
 }
 
 fn pictures() -> impl IntoElement {

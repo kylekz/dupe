@@ -138,21 +138,34 @@ pub(super) fn is_same_file(a: &Path, b: &Path) -> io::Result<bool> {
     }
 }
 
-/// The file is no longer the one that was looked at.
-pub(super) fn changed() -> io::Error {
-    io::Error::other(Changed)
+/// What went wrong by dupe's own account rather than the system's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Finding {
+    Changed,
+    CopyDiffers,
+    PartInTheWay,
 }
 
-#[derive(Debug)]
-struct Changed;
-
-impl std::fmt::Display for Changed {
+impl std::fmt::Display for Finding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the file changed in the meantime")
+        f.write_str(match self {
+            Self::Changed => "It changed in the meantime.",
+            Self::CopyDiffers => {
+                "Its copy on the other drive did not match it, so it stays. Check that drive."
+            }
+            Self::PartInTheWay => {
+                "A temporary copy from an earlier try could not be removed. Try again later."
+            }
+        })
     }
 }
 
-impl std::error::Error for Changed {}
+impl std::error::Error for Finding {}
+
+/// The file is no longer the one that was looked at.
+pub(super) fn changed() -> io::Error {
+    io::Error::other(Finding::Changed)
+}
 
 /// An error in the terms the user is told.
 pub(super) fn trouble(error: &io::Error) -> Trouble {
@@ -160,8 +173,11 @@ pub(super) fn trouble(error: &io::Error) -> Trouble {
     if sys::is_busy(error) {
         return Trouble::InUse;
     }
-    if error.get_ref().is_some_and(|inner| inner.is::<Changed>()) {
-        return Trouble::Changed;
+    if let Some(finding) = error.get_ref().and_then(|inner| inner.downcast_ref()) {
+        return match finding {
+            Finding::Changed => Trouble::Changed,
+            other => Trouble::Other(other.to_string()),
+        };
     }
     match error.kind() {
         Kind::PermissionDenied | Kind::ReadOnlyFilesystem => Trouble::NoPermission,
@@ -175,7 +191,7 @@ pub(super) fn trouble(error: &io::Error) -> Trouble {
             Some(19) if cfg!(windows) => Trouble::NoPermission,
             Some(39) if cfg!(windows) => Trouble::DiskFull,
             Some(223) if cfg!(windows) => too_large(),
-            _ => Trouble::Other(format!("The system said: {error}")),
+            _ => Trouble::Other(format!("It could not be moved. The system said: {error}")),
         },
     }
 }
@@ -469,7 +485,11 @@ impl<'a> Mover<'a> {
         })?;
         let before = source.metadata()?;
         point("create copy")?;
-        let mut copy = File::create_new(part)?;
+        let mut copy = File::create_new(part).map_err(|error| match error.kind() {
+            // Not the name the file is to have, so another one would not help.
+            io::ErrorKind::AlreadyExists => io::Error::other(Finding::PartInTheWay),
+            _ => error,
+        })?;
         let mut buffer = vec![0; CHUNK];
         let mut copied = 0;
         loop {
@@ -499,9 +519,7 @@ impl<'a> Mover<'a> {
         point("compare")?;
         source.rewind()?;
         if !holds_the_same(&mut source, part, before.len())? {
-            return Err(io::Error::other(
-                "the copy on the other drive did not match the original",
-            ));
+            return Err(io::Error::other(Finding::CopyDiffers));
         }
         sys::keep_attributes(&before, part);
         Ok((source, before))

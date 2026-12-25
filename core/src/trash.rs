@@ -596,7 +596,7 @@ impl Record {
             .map(|(number, request)| {
                 let planned = absolute(&request.path)
                     .and_then(|original| Ok((Mark::of(&original)?, original)))
-                    .map_err(|_| Trouble::Changed)
+                    .map_err(|error| gone_or(&error))
                     .and_then(|(seen, original)| {
                         if !is_as_scanned(request, &seen) {
                             return Err(Trouble::Changed);
@@ -651,7 +651,7 @@ impl Record {
             } else {
                 absolute(&request.path)
                     .and_then(|from| Ok((Mark::of(&from)?, from)))
-                    .map_err(|_| Trouble::Changed)
+                    .map_err(|error| gone_or(&error))
             };
             match planned {
                 Ok((seen, from)) => self.renames.push(KeptName {
@@ -824,6 +824,13 @@ impl Run<'_> {
 fn is_as_scanned(request: &MoveRequest, seen: &Mark) -> bool {
     seen.size == request.size
         && (request.modified_ms.is_none() || disk::same_time(seen.modified_ms, request.modified_ms))
+}
+
+fn gone_or(error: &io::Error) -> Trouble {
+    match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => Trouble::Changed,
+        _ => disk::trouble(error),
+    }
 }
 
 fn no_name() -> Trouble {

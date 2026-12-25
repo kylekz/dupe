@@ -356,6 +356,33 @@ fn an_original_that_changes_while_it_is_copied_stays() {
     }
 }
 
+/// The temporary name is taken: that is no reason to go through other names for the file.
+#[test]
+fn a_temporary_copy_in_the_way() {
+    let world = World::new();
+    let kept = world.write("k.jpg", "one");
+    let loser = world.write("a.jpg", "one");
+    let journal = world.journal.path().to_path_buf();
+    let trash = world.path("!trash");
+    let mut tries = 0;
+    let hook = move |name: &str| {
+        if name == "create copy" {
+            tries += 1;
+            assert_eq!(tries, 1);
+            let notes = files(&journal).into_keys();
+            let name = notes.filter_map(|name| Some(name.strip_suffix(".copying")?.to_owned()));
+            for name in name {
+                fs::write(trash.join(format!(".dupe-{name}.part")), "in the way")?;
+            }
+        }
+        apart(name)
+    };
+    let (_, report) = fault::with(hook, || world.run(&in_scanned(), &[ask(&loser, &kept)]));
+    assert!(matches!(&report.failed[0].1, Trouble::Other(why) if why.contains("temporary copy")));
+    assert!(loser.exists() && !trash_exists(&world));
+    world.assert_journal_is_clean();
+}
+
 /// The original cannot be removed: the copy goes again, and the file counts as not moved.
 #[test]
 fn an_original_that_cannot_be_removed_leaves_no_second_copy() {
@@ -423,7 +450,9 @@ fn a_kept_copy_under_the_old_name_is_not_the_original() {
 }
 
 /// A network drive can do as asked and lose the answer. The copy must never
-/// go on the word of an error alone.
+/// go on the word of an error alone. (On Windows the open original keeps the
+/// test from removing it.)
+#[cfg(unix)]
 #[test]
 fn an_original_that_went_although_the_drive_says_not() {
     for whole_folder in [false, true] {

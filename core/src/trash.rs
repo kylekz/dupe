@@ -182,11 +182,18 @@ impl Journal {
     pub fn open(dir: impl Into<PathBuf>) -> io::Result<Self> {
         let journal = Self { dir: dir.into() };
         fs::create_dir_all(&journal.dir)?;
-        // Without the lock another window is at work, and nothing was cut short.
-        if let Ok(Some(lock)) = journal.try_lock()
-            && lock.alone
-        {
-            journal.settle();
+        // A program that dupe starts, as ffmpeg, can hold a lock for a moment
+        // after dupe let go of it. Without the lock for longer than that,
+        // another window is at work, and nothing was cut short.
+        for _ in 0..10 {
+            match journal.try_lock() {
+                Ok(None) => thread::sleep(Duration::from_millis(5)),
+                Ok(Some(lock)) if lock.alone => {
+                    journal.settle();
+                    break;
+                }
+                _ => break,
+            }
         }
         Ok(journal)
     }

@@ -55,6 +55,17 @@ pub(crate) fn about_as_long(lengths: &[(u64, usize)]) -> Vec<LengthPair> {
     pairs
 }
 
+/// Each video of `pairs` with each length it is to be read for, once.
+pub(crate) fn readings(pairs: &[LengthPair]) -> Vec<(usize, u64)> {
+    let both = pairs
+        .iter()
+        .flat_map(|p| [(p.a, p.length_ms), (p.b, p.length_ms)]);
+    let mut readings: Vec<_> = both.collect();
+    readings.sort_unstable();
+    readings.dedup();
+    readings
+}
+
 /// The most copies of one picture that are looked for by looks: of its size, and smaller.
 pub(crate) const MOST_COPIES: usize = 12;
 

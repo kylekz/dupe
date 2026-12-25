@@ -535,10 +535,17 @@ impl Colour {
                 means
             })
         };
-        let worst = |a: &[Vec<f32>; 2], b: &[Vec<f32>; 2]| {
-            (0..a[0].len())
-                .map(|i| (b[0][i] - a[0][i]).hypot(b[1][i] - a[1][i]))
-                .fold(0f32, f32::max)
+        let apart = |a: &[Vec<f32>; 2], i: usize, b: &[Vec<f32>; 2], j: usize| {
+            (b[0][j] - a[0][i]).hypot(b[1][j] - a[1][i])
+        };
+        // How much the colour changes from a small block to those around it.
+        let across = w / 4;
+        let edge = |means: &[Vec<f32>; 2], i: usize| {
+            let near = [1, across - 1, across, across + 1];
+            let near = near.map(|by| [i.checked_sub(by), Some(i + by)]);
+            (near.into_iter().flatten().flatten())
+                .filter(|&j| j < means[0].len())
+                .fold(0f32, |most, j| most.max(apart(means, i, means, j)))
         };
         let (fine_a, fine_b) = (means(small, 4), means(large, 4));
         let (a, b) = (means(small, 16), means(large, 16));
@@ -558,8 +565,13 @@ impl Colour {
             } else {
                 0.0
             },
-            patch: worst(&a, &b),
-            spot: worst(&fine_a, &fine_b),
+            patch: (0..a[0].len()).fold(0.0, |most, i| most.max(apart(&a, i, &b, i))),
+            // Between two strong colours, programs that store colour at half the size and
+            // then shrink it get it wrong by a little of what lies between them.
+            spot: (0..fine_a[0].len()).fold(0.0, |most, i| {
+                let between = edge(&fine_a, i).min(edge(&fine_b, i));
+                most.max(apart(&fine_a, i, &fine_b, i) / (1.0 + between / 90.0))
+            }),
         }
     }
 }

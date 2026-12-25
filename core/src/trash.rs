@@ -143,6 +143,25 @@ pub struct Report {
     pub failed: Vec<(PathBuf, Trouble)>,
     /// Restored files whose old name was taken: from the old path to where they are now.
     pub elsewhere: Vec<Renamed>,
+    /// Kept files that have the name back they had before the clean-up: from the
+    /// name it gave them to their own.
+    pub own_names: Vec<Renamed>,
+}
+
+impl Report {
+    /// Adds what another part of the same work did.
+    pub fn append(&mut self, part: Self) {
+        let Self {
+            done,
+            failed,
+            elsewhere,
+            own_names,
+        } = part;
+        self.done.extend(done);
+        self.failed.extend(failed);
+        self.elsewhere.extend(elsewhere);
+        self.own_names.extend(own_names);
+    }
 }
 
 /// What [`Journal::batches`] leaves out without being asked, for the user to know.
@@ -274,8 +293,9 @@ impl Journal {
     }
 
     /// Puts files (`trashed` paths of the batch) back where they came from. When a
-    /// kept file took the old name, it gets its own name back first. When something
-    /// else has it, the file comes back beside it with a ` (restored)` mark, and
+    /// kept file took the old name, it gets its own name back first; it also does
+    /// once every copy it was kept instead of is back, so that undoing a clean-up
+    /// leaves the folder as it was. When something else has the old name, the file comes back beside it with a ` (restored)` mark, and
     /// [`Report::elsewhere`] says so. When the scanned folder itself is not
     /// there, as when its drive is away, everything stays in the trash folder.
     pub fn restore(&self, batch: &str, trashed: &[PathBuf]) -> io::Result<Report> {

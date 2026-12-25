@@ -156,6 +156,7 @@ mod tests {
                 from: "/p/b.jpg".into(),
                 to: "/p/b (restored).jpg".into(),
             }],
+            own_names: Vec::new(),
         };
         let returned = Returned::restored(&batch(), report);
         assert_eq!(returned.back, [Path::new("/p/a.jpg")]);

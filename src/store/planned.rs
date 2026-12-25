@@ -92,6 +92,9 @@ impl Done {
                     .retain(|other, path| *other == id || !is_same(path, &old));
             }
         }
+        for own in &restored.own_names {
+            self.renamed.retain(|_, path| !is_same(path, &own.from));
+        }
         let gone = &self.gone;
         self.settled.retain(|id, outcome| {
             let files = &report.groups[*id].files;
@@ -320,6 +323,7 @@ mod tests {
                     to: path(to),
                 })
                 .collect(),
+            own_names: Vec::new(),
         }
     }
 
@@ -356,6 +360,25 @@ mod tests {
                 by: DecidedBy::You
             }
         );
+    }
+
+    #[test]
+    fn a_kept_file_that_has_its_own_name_again_is_looked_for_under_it() {
+        let report = report();
+        let first = plan(vec![keep(0, Rule::Resolution), Outcome::Undecided], &[]);
+        let mut done = Done::default();
+        // The kept `a (1).jpg` takes a name that none of the others had.
+        let mut cleaned = batch(&["a2.jpg"]);
+        cleaned.renamed[0].to = "/p/plain.jpg".into();
+        done.add(&report, &first, &cleaned);
+        assert_eq!(done.renamed[&0], Path::new("/p/plain.jpg"));
+        let mut back = restored(&["a2.jpg"], &[]);
+        back.own_names = vec![Renamed {
+            from: "/p/plain.jpg".into(),
+            to: "/p/a (1).jpg".into(),
+        }];
+        assert_eq!(done.take_back(&report, &back), [2]);
+        assert_eq!(done, Done::default());
     }
 
     #[test]

@@ -108,3 +108,28 @@ pub fn run_scan(options: &ScanOptions, progress: &Progress) -> Result<ScanReport
     let _ = (options, progress);
     todo!()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SkipReason;
+
+    #[test]
+    fn files_left_out_are_kept_and_counted() {
+        let progress = Progress::new();
+        let skipped = |name: &str| Skipped {
+            path: name.into(),
+            reason: SkipReason::Unreadable,
+        };
+        progress.leave_out([skipped("a.jpg"), skipped("b.jpg")]);
+        progress.leave_out([]);
+        progress.leave_out([skipped("c.jpg")]);
+        assert_eq!(progress.snapshot().skipped, 3);
+        progress.left_out(|files| {
+            assert_eq!(
+                files,
+                [skipped("a.jpg"), skipped("b.jpg"), skipped("c.jpg")]
+            );
+        });
+    }
+}

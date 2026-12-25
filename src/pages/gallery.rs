@@ -270,14 +270,6 @@ fn fields() -> impl IntoElement {
         .child(progress().label("Listing files"))
 }
 
-fn sample(path: &'static str) -> impl IntoElement + Styled {
-    let store = store();
-    let preview = move || store.preview_of(&PathBuf::from(path), 400);
-    thumb()
-        .src(move || preview().src())
-        .failed(move || preview().failed())
-}
-
 fn pictures() -> impl IntoElement {
     let kept = signal(true);
     let again = signal(0_u32);

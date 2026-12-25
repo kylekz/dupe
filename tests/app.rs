@@ -1,7 +1,8 @@
 //! The app as a user goes through it, headless, on the demo's sample data.
 
-use std::{sync::Once, time::Duration};
+use std::{path::PathBuf, sync::Once, time::Duration};
 
+use dupe::format;
 use nsh_core::{
     element::Root,
     platform::{Idiom, Os},
@@ -9,6 +10,22 @@ use nsh_core::{
 };
 use nsh_engine::EngineConfig;
 use nsh_testing::Headless;
+
+/// The folder of the sample: `~/Pictures`, or `C:\Users\Ada\Pictures`.
+fn pictures() -> PathBuf {
+    let home = std::env::home_dir().expect("there is a home folder");
+    home.join("Pictures")
+}
+
+/// Its trash folder, as the app writes it on this system.
+fn trash() -> String {
+    format::path(&pictures().join("!trash"))
+}
+
+/// The button that starts the scan.
+fn scan() -> String {
+    format!("role:button[Scan {}]", format::short(&pictures()))
+}
 
 fn start() -> Headless {
     static DEMO: Once = Once::new();
@@ -21,14 +38,14 @@ fn start() -> Headless {
     config.environment.idiom = Idiom::Desktop;
     let mut app = Headless::start(config).expect("the app starts");
     app.set_viewport(size(px(960.0), px(640.0))).unwrap();
-    app.wait_for("role:button[Scan ~/Pictures]").unwrap();
+    app.wait_for(&scan()).unwrap();
     app
 }
 
 /// Scans the sample folder and waits for its review.
 fn review() -> Headless {
     let mut app = start();
-    app.press("role:button[Scan ~/Pictures]").unwrap();
+    app.press(&scan()).unwrap();
     app.wait_for_within("Move 10 files", Duration::from_secs(20))
         .unwrap();
     app
@@ -37,7 +54,7 @@ fn review() -> Headless {
 #[test]
 fn a_scan_shows_itself_and_opens_its_review() {
     let mut app = start();
-    app.press("role:button[Scan ~/Pictures]").unwrap();
+    app.press(&scan()).unwrap();
     app.wait_for("Stop scan").unwrap();
     app.wait_for_within("8 groups found in 11,380 files", Duration::from_secs(20))
         .unwrap();
@@ -48,9 +65,9 @@ fn a_scan_shows_itself_and_opens_its_review() {
 #[test]
 fn a_stopped_scan_goes_back_to_the_start_and_stays_there() {
     let mut app = start();
-    app.press("role:button[Scan ~/Pictures]").unwrap();
+    app.press(&scan()).unwrap();
     app.press("Stop scan").unwrap();
-    app.wait_for("role:button[Scan ~/Pictures]").unwrap();
+    app.wait_for(&scan()).unwrap();
     app.wait(Duration::from_secs(6)).unwrap();
     assert!(!app.shows("Stop scan"));
     assert!(!app.shows("8 groups found in 11,380 files"));
@@ -60,7 +77,8 @@ fn a_stopped_scan_goes_back_to_the_start_and_stays_there() {
 fn files_move_come_back_and_move_again() {
     let mut app = review();
     app.press("Move 10 files").unwrap();
-    app.wait_for("10 files moved to ~/Pictures/!trash").unwrap();
+    app.wait_for(&format!("10 files moved to {}", trash()))
+        .unwrap();
     assert!(!app.shows("Move 10 files"));
     app.press("Undo").unwrap();
     app.wait_for("Move 10 files").unwrap();
@@ -96,7 +114,7 @@ fn shortcuts_do_what_the_buttons_do() {
     app.wait_for("Trash folder").unwrap();
     app.wait_for("0 files in the trash folder").unwrap();
     app.back().unwrap();
-    app.wait_for("role:button[Scan ~/Pictures]").unwrap();
+    app.wait_for(&scan()).unwrap();
     app.press_key("mod+enter").unwrap();
     app.wait_for_within("Move 10 files", Duration::from_secs(20))
         .unwrap();
@@ -115,8 +133,8 @@ fn a_dropped_folder_starts_a_new_scan_and_the_old_review_is_a_step_back() {
     app.drop_files("157 MB", vec![uri]).unwrap();
     app.wait_for("Scanning only reads. You choose what moves afterwards.")
         .unwrap();
-    assert!(!app.shows("Scan ~/Pictures"));
+    assert!(!app.shows(&format!("Scan {}", format::short(&pictures()))));
     app.press("All groups").unwrap();
-    app.wait_for("in 10 duplicates, going to ~/Pictures/!trash")
+    app.wait_for(&format!("in 10 duplicates, going to {}", trash()))
         .unwrap();
 }

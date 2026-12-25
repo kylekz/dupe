@@ -968,6 +968,7 @@ dependencies = [
  "nsh-platform-macos",
  "nsh-platform-windows",
  "nsh-testing",
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 

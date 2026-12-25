@@ -5,6 +5,7 @@
 //! Everything that touches the disk runs on background threads. No original
 //! is ever held open here: on Windows it could not be moved.
 
+mod cache;
 mod engine;
 mod planned;
 mod recycle;
@@ -12,6 +13,7 @@ mod thumbs;
 
 use std::{
     collections::HashMap,
+    io,
     ops::Deref,
     path::{Path, PathBuf},
     sync::{
@@ -29,16 +31,17 @@ use dupe_core::{
     session::{Progress, ScanError, Snapshot, Stage},
     settings::FolderSettings,
     trash::{
-        Batch, Entry, EntryState, MoveRequest, NameProblem, RenameRequest, Report, TrashPlace,
-        Trouble,
+        Batch, Entry, EntryState, MoveRequest, NameProblem, PlaceProblem, RenameRequest, Report,
+        TrashPlace, Trouble, check_place,
     },
 };
 use nsh_core::{
-    element::desktop::{WindowRef, current_window},
+    element::desktop::{WindowRef, current_window, quit},
     prelude::*,
     time::Instant,
 };
 
+use self::thumbs::Picture;
 pub use self::{
     engine::{CoreEngine, Engine},
     planned::{Done, Planned},
@@ -172,12 +175,24 @@ struct Scan {
     pace: Option<(Instant, usize)>,
 }
 
-/// Settings on their way to the disk: one write at a time, the newest of each folder.
+/// Settings on their way to the disk: one write at a time, the newest of each
+/// folder. One stays in `waiting` until it is written.
 #[derive(Default)]
 struct Saving {
     running: bool,
     waiting: Vec<(PathBuf, FolderSettings)>,
 }
+
+/// What the user asked to close while files moved: it closes when they have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    Window,
+    /// With Ctrl+Q, or by shutting Windows down.
+    App,
+}
+
+/// Two presses closer than this are one double press.
+const DOUBLE_PRESS: Duration = Duration::from_secs(1);
 
 /// The app's state: a `Copy` handle, held in context ([`store`]).
 #[derive(Clone, Copy)]
@@ -195,6 +210,8 @@ pub struct Store {
     saving: Stored<Saving>,
 
     scan: Stored<Option<Scan>>,
+    /// When the last scan was asked for.
+    scan_pressed: Stored<Option<Instant>>,
     scanning: Signal<bool>,
     snapshot: Signal<Snapshot>,
     seconds_left: Signal<Option<u64>>,
@@ -216,7 +233,7 @@ pub struct Store {
     restoring: Signal<Option<Work>>,
 
     window: Stored<Option<WindowRef>>,
-    closing: Stored<bool>,
+    closing: Stored<Option<Closing>>,
 }
 
 /// The app's state. In a component's body, not in a handler.
@@ -251,6 +268,7 @@ impl Store {
             settings: signal(settings),
             saving: stored(Saving::default()),
             scan: stored(None),
+            scan_pressed: stored(None),
             scanning: signal(false),
             snapshot: signal(Snapshot::default()),
             seconds_left: signal(None),
@@ -267,14 +285,25 @@ impl Store {
             batches: signal(Shared::default()),
             restoring: signal(None),
             window: stored(None),
-            closing: stored(false),
+            closing: stored(None),
         };
         this.reload_batches();
+        this.tidy_previews();
         this
     }
 
     fn engine(&self) -> Arc<dyn Engine> {
         self.engine.get()
+    }
+
+    /// Clears old previews from the drive, in the background.
+    fn tidy_previews(&self) {
+        let engine = self.engine();
+        self.task(async move {
+            if let Err(error) = blocking(move || engine.tidy_previews()).await {
+                log::error!("old previews: {error}");
+            }
+        });
     }
 
     // --- Pages -------------------------------------------------------------
@@ -288,6 +317,10 @@ impl Store {
     pub fn go(&self, page: Page) {
         let now = self.page.get_untracked();
         if now == page {
+            return;
+        }
+        if page == Page::Review {
+            self.go_to_review();
             return;
         }
         batch(|| {
@@ -316,21 +349,28 @@ impl Store {
         match self.page.get_untracked() {
             Page::Compare(_) => self.page.set(Page::Review),
             Page::Trash => self.page.set(self.back.get_untracked()),
-            Page::Start if self.report.with_untracked(Option::is_some) => {
-                // The review is of the folder it scanned, with that folder's settings.
-                let scanned = self.scanned.get();
-                batch(|| {
-                    if self.folder.with_untracked(|f| *f != scanned) {
-                        self.settings.set(self.settings_of(&scanned));
-                        self.folder.set(scanned);
-                        self.replan();
-                    }
-                    self.page.set(Page::Review);
-                });
-            }
+            Page::Start if self.report.with_untracked(Option::is_some) => self.go_to_review(),
             _ => return false,
         }
         true
+    }
+
+    /// The review is of the folder it scanned, with that folder's settings.
+    fn go_to_review(&self) {
+        let scanned = self.scanned.get();
+        let other = self.folder.with_untracked(|f| *f != scanned);
+        if other && self.scanning.get_untracked() {
+            // The folder and the settings are the running scan's until it ends.
+            return;
+        }
+        batch(|| {
+            if other {
+                self.settings.set(self.settings_of(&scanned));
+                self.folder.set(scanned);
+                self.replan();
+            }
+            self.page.set(Page::Review);
+        });
     }
 
     /// Where [`go_back`](Self::go_back) returns to from the trash folder.
@@ -409,6 +449,7 @@ impl Store {
     /// What was dropped on the window: a folder, or a file in one.
     pub fn dropped(&self, uris: &[String]) {
         let Some(path) = uris.iter().find_map(|u| nsh_core::access::file_url_path(u)) else {
+            self.say("That is not a folder on this computer or its network. Drop one from File Explorer.");
             return;
         };
         let this = *self;
@@ -467,13 +508,16 @@ impl Store {
             loop {
                 let next = this.saving.with(|s| {
                     s.running = !s.waiting.is_empty();
-                    s.running.then(|| s.waiting.remove(0))
+                    s.waiting.first().cloned()
                 });
-                let Some((folder, settings)) = next else {
+                let Some(next) = next else {
                     return;
                 };
                 let engine = this.engine();
+                let (folder, settings) = next.clone();
                 let written = blocking(move || engine.remember(&folder, &settings)).await;
+                // Unless it changed again meanwhile.
+                this.saving.with(|s| s.waiting.retain(|kept| *kept != next));
                 if let Ok(Err(error)) = written {
                     log::error!("settings: {error}");
                     this.say(
@@ -562,9 +606,11 @@ impl Store {
     /// Scans the folder with its settings, and shows how it goes.
     pub fn start_scan(&self) {
         if self.is_moving_untracked() {
+            self.say("Wait until the files have moved, then scan.");
             return;
         }
         self.stop_scan();
+        self.scan_pressed.replace(Some(Instant::now()));
         let engine = self.engine();
         let root = self.folder.get_untracked();
         let settings = self.settings.get_untracked();
@@ -697,6 +743,7 @@ impl Store {
         self.engine().disk_changed();
         // A file may have changed since its preview was made.
         self.previews.clear();
+        self.tidy_previews();
         let watching = matches!(self.page.get_untracked(), Page::Scanning | Page::Start);
         batch(|| {
             self.scanned.replace(self.folder.get_untracked());
@@ -741,9 +788,8 @@ impl Store {
 
     /// A preview at most `max_side` wide or tall (tracked: it comes when it is made).
     pub fn preview(&self, file: FileId, max_side: u32) -> Preview {
-        // By the path at scan time, so a new name does not make it again.
         match self.file(file, |f| f.path.clone()) {
-            Some(path) => self.previews.get(&path, max_side),
+            Some(path) => self.previews.get(Picture::Scanned(file, path), max_side),
             None => Preview::Failed,
         }
     }
@@ -752,7 +798,7 @@ impl Store {
     /// in a trash folder. A path not absolute is one in the scanned folder.
     pub fn preview_of(&self, path: &Path, max_side: u32) -> Preview {
         let path = self.folder.with_untracked(|root| root.join(path));
-        self.previews.get(&path, max_side)
+        self.previews.get(Picture::At(path), max_side)
     }
 
     // --- Deciding ----------------------------------------------------------
@@ -815,7 +861,7 @@ impl Store {
             let files = files
                 .into_iter()
                 .map(|file| {
-                    let fate = if done.gone.contains(&file) {
+                    let fate = if done.gone.contains_key(&file) {
                         Fate::Gone
                     } else if by.is_none() {
                         Fate::Undecided
@@ -913,16 +959,28 @@ impl Store {
     }
 
     /// Moves what the plan says, in the background. Nothing while the plan
-    /// on screen is not the one of the current rules.
+    /// on screen is not the one of the current rules, or not of the folder on screen.
     pub fn move_files(&self) {
         let Some(report) = self.report.get_untracked() else {
             return;
         };
         let planned = self.planned.get_untracked();
+        let scanned = self.scanned.get();
+        if self.scanning.get_untracked() {
+            self.say("Wait until the scan is done, or stop it, before files move.");
+            return;
+        }
         if self.is_moving_untracked()
+            || self.folder.with_untracked(|f| *f != scanned)
             || !untracked(|| self.is_planned())
             || planned.plan.moves.is_empty()
         {
+            return;
+        }
+        // A quick scan ends before the second press of a double press on its
+        // button, and the button that moves files is in the same place, with
+        // the same keys.
+        if (self.scan_pressed.get()).is_some_and(|at| at.elapsed() < DOUBLE_PRESS) {
             return;
         }
         let path = |id: FileId| {
@@ -955,56 +1013,83 @@ impl Store {
         let this = *self;
         self.notice.set(None);
         self.task(async move {
+            this.previews.hold().await;
             let counted = work.count.clone();
+            let mover = engine.clone();
             let result = blocking(move || {
                 let mut on_file = |done: usize| counted.store(done, Ordering::Relaxed);
-                let result = engine.execute(&root, &place, &moves, &renames, &mut on_file);
+                mover.execute(&root, &place, &moves, &renames, &mut on_file)
+            })
+            .await;
+            // Read by itself, so that a fault in the move does not hide what moved.
+            let batches = blocking(move || {
                 engine.disk_changed();
-                (result, engine.batches())
+                engine.batches()
             })
             .await;
             work.stop();
             batch(|| {
                 this.moving.set(None);
                 match result {
-                    Ok((Ok((moved, outcome)), batches)) => {
-                        this.batches.set(Shared::new(batches));
+                    Ok(Ok((moved, outcome))) => {
                         this.after_move(&report, &planned, moved, outcome);
                     }
-                    Ok((Err(error), batches)) => {
+                    Ok(Err(error)) => {
                         log::error!("moving: {error}");
-                        this.batches.set(Shared::new(batches));
-                        this.say("Nothing was moved: Dupe could not write its own record of the move first.");
+                        this.say(not_moved(&error));
                     }
                     Err(error) => {
                         log::error!("moving: {error}");
-                        this.reload_batches();
+                        let known = this.batches.get_untracked();
+                        let mut new = batches.iter().flatten();
+                        let new = new.find(|b| !known.iter().any(|k| k.id == b.id));
+                        if let Some(moved) = new.filter(|b| b.root == report.root) {
+                            this.after_move(&report, &planned, moved.clone(), Report::default());
+                        }
                         this.say("The move stopped because of a fault in Dupe. The trash folder shows what moved.");
                     }
                 }
+                if let Ok(batches) = batches {
+                    this.set_batches(batches);
+                }
             });
+            // Now they are asked for where the files are.
+            this.previews.release();
             this.close_if_asked();
         });
     }
 
-    fn after_move(&self, report: &ScanReport, planned: &Planned, moved: Batch, outcome: Report) {
-        let mut done = self.done.with_untracked(|d| (**d).clone());
-        done.add(report, &planned.plan, &moved);
-        self.done.set(Shared::new(done));
-        let in_trash = || {
-            moved
-                .entries
-                .iter()
-                .filter(|e| e.state == EntryState::InTrash)
+    fn after_move(
+        &self,
+        report: &Shared<ScanReport>,
+        planned: &Planned,
+        moved: Batch,
+        outcome: Report,
+    ) {
+        if self.report.get_untracked().as_ref() != Some(report) {
+            // Another scan's review took its place.
+            return;
+        }
+        self.change_done(|done| done.add(report, &planned.plan, &moved));
+        let moved = Moved::new(moved, outcome.failed);
+        // A try that moved nothing leaves the last clean-up to be undone.
+        let moved = match self.moved.get_untracked() {
+            Some(last) if moved.files == 0 => Moved {
+                failed: moved.failed,
+                ..(*last).clone()
+            },
+            _ => moved,
         };
-        let (files, bytes) = (in_trash().count(), in_trash().map(|e| e.size).sum());
-        self.moved.set(Some(Shared::new(Moved {
-            files,
-            bytes,
-            failed: outcome.failed,
-            batch: moved,
-        })));
+        self.moved.set(Some(Shared::new(moved)));
         self.replan();
+    }
+
+    fn change_done<T>(&self, change: impl FnOnce(&mut Done) -> T) -> T {
+        let mut done = self.done.with_untracked(|d| (**d).clone());
+        let answer = change(&mut done);
+        self.previews.follow(done.moved());
+        self.done.set(Shared::new(done));
+        answer
     }
 
     /// Puts back every file of the last clean-up.
@@ -1026,12 +1111,28 @@ impl Store {
         let this = *self;
         self.task(async move {
             if let Ok(batches) = blocking(move || engine.batches()).await {
-                // Read again only when it says something new, so the page keeps its rows.
-                if this.batches.with_untracked(|now| **now != batches) {
-                    this.batches.set(Shared::new(batches));
-                }
+                batch(|| this.set_batches(batches));
             }
         });
+    }
+
+    fn set_batches(&self, batches: Vec<Batch>) {
+        if let Some(moved) = self.moved.get_untracked() {
+            // Some of it may have gone back, or to the system's trash.
+            match batches.iter().find(|b| b.id == moved.batch.id) {
+                Some(now) if *now == moved.batch => {}
+                Some(now) => {
+                    let now = Moved::new(now.clone(), moved.failed.clone());
+                    self.moved.set(Some(Shared::new(now)));
+                }
+                None if moved.files > 0 => self.moved.set(None),
+                None => {}
+            }
+        }
+        // Set only when it says something new, so the page keeps its rows.
+        if self.batches.with_untracked(|now| **now != batches) {
+            self.batches.set(Shared::new(batches));
+        }
     }
 
     /// Files going back now, or being sent to the system's trash.
@@ -1039,9 +1140,10 @@ impl Store {
         self.restoring.get()
     }
 
-    /// Puts one file back where it came from.
+    /// Puts one file back where it came from. It is kept from then on: a file
+    /// asked back by itself is not to go again with the next move.
     pub fn restore_file(&self, batch: &str, entry: &Entry) {
-        self.restore(vec![(batch.to_owned(), vec![entry.trashed.clone()])]);
+        self.restore_and(vec![(batch.to_owned(), vec![entry.trashed.clone()])], true);
     }
 
     /// Puts back every file in the trash folders.
@@ -1053,72 +1155,88 @@ impl Store {
     }
 
     fn restore(&self, asked: Vec<(String, Vec<PathBuf>)>) {
+        self.restore_and(asked, false);
+    }
+
+    /// `keep`: the files that come back are the user's pick.
+    fn restore_and(&self, asked: Vec<(String, Vec<PathBuf>)>, keep: bool) {
         let total = asked.iter().map(|(_, files)| files.len()).sum();
         if total == 0 || self.is_moving_untracked() {
             return;
         }
         let engine = self.engine();
-        let before = self.batches.get_untracked();
-        let moved = self.moved.get_untracked();
         let work = Counter::start(self, self.restoring, total);
         let this = *self;
         self.notice.set(None);
         self.task(async move {
+            this.previews.hold().await;
             let counted = work.count.clone();
-            let ids: Vec<_> = asked.iter().map(|(id, _)| id.clone()).collect();
             let result = blocking(move || {
-                let mut failed = Vec::new();
+                let mut all = Report::default();
                 for (id, files) in &asked {
                     match engine.restore(id, files) {
-                        Ok(report) => failed.extend(report.failed),
-                        Err(error) => failed.extend(
-                            files
-                                .iter()
-                                .map(|f| (f.clone(), Trouble::Other(error.to_string()))),
-                        ),
+                        Ok(report) => {
+                            all.done.extend(report.done);
+                            all.failed.extend(report.failed);
+                            all.elsewhere.extend(report.elsewhere);
+                        }
+                        Err(error) => {
+                            let trouble = Trouble::Other(error.to_string());
+                            all.failed
+                                .extend(files.iter().map(|f| (f.clone(), trouble.clone())));
+                        }
                     }
                     counted.fetch_add(files.len(), Ordering::Relaxed);
                 }
                 engine.disk_changed();
-                (failed, engine.batches())
+                (all, engine.batches())
             })
             .await;
             work.stop();
             batch(|| {
                 this.restoring.set(None);
-                let Ok((failed, batches)) = result else {
+                let Ok((all, batches)) = result else {
                     this.reload_batches();
                     this.say("Putting files back stopped because of a fault in Dupe. The trash folder shows what is left.");
                     return;
                 };
-                if let Some(report) = this.report.get_untracked() {
-                    let mut done = this.done.with_untracked(|d| (**d).clone());
-                    for id in &ids {
-                        let old = before
-                            .iter()
-                            .find(|b| b.id == *id)
-                            .or_else(|| moved.as_deref().map(|m| &m.batch).filter(|b| b.id == *id));
-                        if let Some(old) = old {
-                            done.take_back(&report, old, batches.iter().find(|b| b.id == *id));
-                        }
-                    }
-                    this.done.set(Shared::new(done));
-                    this.replan();
-                }
-                if moved.is_some_and(|m| !batches.iter().any(|b| b.id == m.batch.id)) {
-                    this.moved.set(None);
-                }
-                this.batches.set(Shared::new(batches));
-                if let Some((path, trouble)) = failed.first() {
-                    let what = match failed.len() {
-                        1 => format!("{} stayed in the trash folder", format::name(path)),
-                        n => format!("{} stayed in the trash folder", format::plural(n, "file")),
-                    };
-                    this.say(format!("{what}: {}", reason(trouble)));
+                this.after_restore(&all, keep);
+                this.set_batches(batches);
+                if let Some(text) = went_wrong(&all) {
+                    this.say(text);
                 }
             });
+            this.previews.release();
             this.close_if_asked();
         });
+    }
+
+    fn after_restore(&self, all: &Report, keep: bool) {
+        let Some(report) = self.report.get_untracked() else {
+            return;
+        };
+        let before = self.done.get_untracked();
+        let back = self.change_done(|done| done.take_back(&report, all));
+        if back.is_empty() {
+            return;
+        }
+        if keep {
+            let mut picks = self.picks.with_untracked(|p| (**p).clone());
+            for (id, group) in report.groups.iter().enumerate() {
+                let returned = group.files.iter().filter(|f| back.contains(f)).copied();
+                let returned: Vec<_> = returned.collect();
+                if let (false, Some(Outcome::Keep { files, .. })) =
+                    (returned.is_empty(), before.settled.get(&id))
+                {
+                    picks
+                        .entry(id)
+                        .or_insert_with(|| files.clone())
+                        .extend(returned);
+                }
+            }
+            self.picks.set(Shared::new(picks));
+        }
+        self.replan();
     }
 
     /// Asks, then sends every file in the trash folders to the system's own trash.
@@ -1193,7 +1311,10 @@ impl Store {
     pub fn reveal(&self, path: PathBuf) {
         let this = *self;
         let label = format::path(&path);
-        let shown = reveal_path(path);
+        // Explorer takes no path of 260 characters or more: show the folder it is deep in.
+        let short = |p: &&Path| !cfg!(windows) || p.as_os_str().len() < 259;
+        let shown = path.ancestors().find(short).unwrap_or(&path);
+        let shown = reveal_path(shown.to_owned());
         self.task(async move {
             if let Err(error) = shown.await {
                 log::error!("{label}: {error}");
@@ -1213,15 +1334,47 @@ impl Store {
 
     /// The user closed the window during a move: it closes when the move ends.
     pub fn close_when_done(&self) {
-        self.closing.replace(true);
+        self.close_later(Closing::Window);
+    }
+
+    /// The user asked the app to quit, or the system is shutting down: at
+    /// once, or when the files have moved.
+    pub fn quit_when_done(&self) {
+        if untracked(|| self.may_close()) {
+            quit();
+        } else {
+            self.close_later(Closing::App);
+        }
+    }
+
+    fn close_later(&self, what: Closing) {
+        // Quitting closes the window too, so it stays asked for.
+        if self.closing.get() != Some(Closing::App) {
+            self.closing.replace(Some(what));
+        }
         self.say("Dupe closes as soon as the files have moved.");
     }
 
     fn close_if_asked(&self) {
-        if self.closing.replace(false)
-            && let Some(window) = self.window.get()
-        {
-            window.close();
+        match self.closing.replace(None) {
+            Some(Closing::App) => quit(),
+            Some(Closing::Window) => {
+                if let Some(window) = self.window.get() {
+                    window.close();
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// What is left to do as the app ends: settings changed a moment ago are written.
+    pub fn before_quit(&self) -> impl Future<Output = ()> + use<> {
+        self.stop_scan();
+        let this = *self;
+        async move {
+            while this.saving.with(|s| s.running) {
+                timer(Duration::from_millis(5)).await;
+            }
         }
     }
 
@@ -1265,6 +1418,58 @@ impl Counter {
     }
 }
 
+impl Moved {
+    fn new(batch: Batch, failed: Vec<(PathBuf, Trouble)>) -> Self {
+        let in_trash = || {
+            let entries = batch.entries.iter();
+            entries.filter(|e| e.state == EntryState::InTrash)
+        };
+        Self {
+            files: in_trash().count(),
+            bytes: in_trash().map(|e| e.size).sum(),
+            failed,
+            batch,
+        }
+    }
+}
+
+/// Why a whole move did not begin.
+fn not_moved(error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::WouldBlock => {
+            "Nothing was moved. Dupe is moving files in another window: wait until it is done, then try again.".into()
+        }
+        // The trash place was turned down.
+        io::ErrorKind::InvalidInput => format!("Nothing was moved. {error}"),
+        _ => "Nothing was moved: Dupe could not write its own record of the move first.".into(),
+    }
+}
+
+/// What a restore has to say when not every file is back in its place.
+fn went_wrong(restored: &Report) -> Option<String> {
+    let mut said = Vec::new();
+    if let Some((path, trouble)) = restored.failed.first() {
+        let what = match restored.failed.len() {
+            1 => format!("{} stayed in the trash folder", format::name(path)),
+            n => format!("{} stayed in the trash folder", format::plural(n, "file")),
+        };
+        said.push(format!("{what}: {}", reason(trouble)));
+    }
+    match &*restored.elsewhere {
+        [] => {}
+        [one] => said.push(format!(
+            "{} came back as {}, because another file has its old name.",
+            format::name(&one.from),
+            format::name(&one.to)
+        )),
+        more => said.push(format!(
+            "{} came back with (restored) in their names, because other files have their old ones.",
+            format::plural(more.len(), "file")
+        )),
+    }
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
 fn in_trash(batch: &Batch) -> Vec<PathBuf> {
     batch
         .entries
@@ -1280,7 +1485,13 @@ fn scan_options(engine: &dyn Engine, root: PathBuf, settings: &FolderSettings) -
     match &settings.trash {
         TrashPlace::InScanned { name } => exclude.push(root.join(name)),
         TrashPlace::NextToFile { name } => exclude_names.push(name.clone()),
-        TrashPlace::Folder { path } => exclude.push(path.clone()),
+        // One that holds the scanned folder takes no files, and leaving it out
+        // would leave out everything.
+        TrashPlace::Folder { path } => {
+            if check_place(&root, &settings.trash) != Err(PlaceProblem::HoldsScanned) {
+                exclude.push(path.clone());
+            }
+        }
     }
     ScanOptions {
         root,

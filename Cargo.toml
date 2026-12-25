@@ -29,3 +29,4 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 [dev-dependencies]
 nsh-engine = "0.11.0"
 nsh-testing = "0.11.0"
+tempfile = "3.27.0"

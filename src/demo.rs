@@ -622,7 +622,10 @@ impl Engine for DemoEngine {
 
     fn restore(&self, batch: &str, trashed: &[PathBuf]) -> io::Result<Report> {
         self.drop_entries(batch, trashed, true);
-        Ok(Report::default())
+        Ok(Report {
+            done: trashed.to_vec(),
+            ..Report::default()
+        })
     }
 
     fn forget(&self, batch: &str, trashed: &[PathBuf]) -> io::Result<()> {

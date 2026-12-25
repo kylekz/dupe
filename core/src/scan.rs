@@ -17,6 +17,9 @@ use crate::{
     session::Progress,
 };
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScanOptions {
     pub root: PathBuf,
@@ -188,8 +191,10 @@ impl<'a> Walk<'a> {
         }
         let path = self.options.root.join(rel);
         let entries = fs::read_dir(&path)?;
-        self.progress
-            .update(|snapshot| snapshot.current = Some(rel.to_owned()));
+        if rel != Path::new("") {
+            self.progress
+                .update(|snapshot| snapshot.current = Some(rel.to_owned()));
+        }
 
         // Photos count here even when only videos are asked for.
         let mut photos = HashSet::new();

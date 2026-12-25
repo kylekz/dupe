@@ -23,6 +23,8 @@ mod isobmff;
 mod riff;
 mod source;
 mod streams;
+#[cfg(test)]
+mod tests;
 
 use source::{Parsed, Source, Span, Stop, tolerate};
 

@@ -141,14 +141,10 @@ impl Mark {
         self.size == other.size && same_time(self.modified_ms, other.modified_ms)
     }
 
-    /// The very same file, whatever its content is now.
+    /// The very same file, whatever its content is now. The number alone does
+    /// not tell: other than on NTFS a new file can get that of one that went.
     pub fn is(&self, other: &Self) -> bool {
-        // Other than on NTFS, a new file can get the number of one that went.
-        let created = cfg!(windows)
-            || self.created_ms == other.created_ms
-            || self.created_ms.is_none()
-            || other.created_ms.is_none();
-        self.number.is_some() && self.number == other.number && created
+        self.number.is_some() && self.number == other.number && self.created_ms == other.created_ms
     }
 
     /// Another file, however alike. Can be wrong on drives that do not store

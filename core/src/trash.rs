@@ -119,7 +119,7 @@ impl fmt::Display for Trouble {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::InUse => "Another program has it open. Close it there and try again.",
-            Self::Changed => "It changed or went away in the meantime. Scan again to include it.",
+            Self::Changed => "It changed or went away in the meantime.",
             Self::KeptMissing => "The copy to keep is no longer there, so this one stayed.",
             Self::KeptChanged => {
                 "The copy to keep has changed since the scan, so this one stayed. Scan again."
@@ -197,7 +197,8 @@ impl Journal {
             .map_err(|problem| io::Error::new(io::ErrorKind::InvalidInput, problem.to_string()))?;
         let _lock = self.lock()?;
         let records = record::load_all(&self.dir);
-        let record = self.new_record(&records, &root, place);
+        let now = disk::to_ms(SystemTime::now());
+        let record = self.new_record(now, &records, &root, place);
         clean::run(&self.dir, &records, record, moves, renames, on_file)
     }
 
@@ -255,11 +256,7 @@ impl Journal {
         let mut seen = HashSet::new();
         let mut folders = Vec::new();
         for (record, entries) in records.iter().zip(&in_trash) {
-            // Asked once, and not for each of a thousand folders on a slow drive.
-            let near = matches!(record.place, TrashPlace::Folder { .. })
-                || paths::holds(root, &record.root)
-                || paths::holds(&record.root, root);
-            for entry in entries.iter().filter(|_| near) {
+            for entry in entries {
                 let (folder, _) = record.spot(&entry.original);
                 if seen.insert(paths::key(&folder))
                     && in_root(&folder)
@@ -273,8 +270,8 @@ impl Journal {
     }
 
     /// Whether there are photos or videos in `folder` that no clean-up on record
-    /// put there. As a trash folder it would keep them out of scans, so whoever
-    /// picks it should be told, and a scan should not leave it out.
+    /// put there. While it is the chosen trash folder a scan would leave them
+    /// out, so whoever picks it should be told.
     pub fn has_own_photos(&self, folder: &Path) -> bool {
         let in_trash = record::in_trash(&record::load_all(&self.dir));
         has_others(
@@ -325,8 +322,13 @@ impl Journal {
         }
     }
 
-    fn new_record(&self, records: &[Record], root: &Path, place: &TrashPlace) -> Record {
-        let when_ms = disk::to_ms(SystemTime::now());
+    fn new_record(
+        &self,
+        when_ms: i64,
+        records: &[Record],
+        root: &Path,
+        place: &TrashPlace,
+    ) -> Record {
         let newest = records.first().map_or(0, |record| record.order);
         let mut record = Record {
             id: String::new(),

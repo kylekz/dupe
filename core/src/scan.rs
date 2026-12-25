@@ -324,19 +324,6 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The excluded folders. An empty path would name every folder.
-fn trash_folders(options: &ScanOptions) -> impl Iterator<Item = &PathBuf> {
-    let folders = options.exclude.iter();
-    folders.filter(|path| !path.as_os_str().is_empty())
-}
-
-/// `path`, and where it really leads.
-fn both(path: &Path) -> impl Iterator<Item = PathBuf> {
-    [Some(path.to_owned()), fs::canonicalize(path).ok()]
-        .into_iter()
-        .flatten()
-}
-
 fn modified_ms(metadata: &Metadata) -> Option<i64> {
     let modified = metadata.modified().ok()?;
     match modified.duration_since(UNIX_EPOCH) {
@@ -410,6 +397,19 @@ fn is_never_entered(name: &OsStr) -> bool {
         || name
             .rsplit_once('.')
             .is_some_and(|(_, extension)| PACKAGES.contains(&extension))
+}
+
+/// The excluded folders. An empty path would name every folder.
+fn trash_folders(options: &ScanOptions) -> impl Iterator<Item = &PathBuf> {
+    let folders = options.exclude.iter();
+    folders.filter(|path| !path.as_os_str().is_empty())
+}
+
+/// `path`, and where it really leads.
+fn both(path: &Path) -> impl Iterator<Item = PathBuf> {
+    [Some(path.to_owned()), fs::canonicalize(path).ok()]
+        .into_iter()
+        .flatten()
 }
 
 /// Windows and its programs, which are in plain sight when a whole drive is scanned.

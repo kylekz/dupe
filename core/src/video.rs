@@ -250,7 +250,7 @@ impl Ffmpeg {
                     "-c:v",
                     "mjpeg",
                     "-q:v",
-                    "3",
+                    "2",
                     "-f",
                     "image2pipe",
                 ],

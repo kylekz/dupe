@@ -19,6 +19,9 @@ use crate::{
 /// Changes when previews are made differently, so old ones are not read.
 const VERSION: u8 = 1;
 
+/// Larger previews are for comparing copies: they must not all look equally soft.
+const COMPARED_FROM: u32 = 1000;
+
 /// A preview of `file` at most `max_side` pixels wide or tall (never enlarged),
 /// upright, made once and then read from `cache`. The cache key covers the path,
 /// size, write time and `max_side`. `None` when dupe cannot decode the file.
@@ -37,11 +40,11 @@ pub fn preview(
     match file.kind() {
         MediaKind::Photo => photo(file, max_side.max(1), &part.0).ok()?,
         MediaKind::Video => {
-            // A second in, past a black start. Some containers do not say how long
-            // they are, and some clips are shorter than they say.
-            let middle = file.info.duration_ms.unwrap_or(0) / 3;
             let ffmpeg = ffmpeg?;
-            [middle.min(1000), 0]
+            let length = file.info.duration_ms;
+            let length = length.or_else(|| ffmpeg.duration_ms(&file.path, &Cancel::default()));
+            // Some clips are shorter than they say.
+            [moment(length.unwrap_or(0)), 0]
                 .into_iter()
                 .find_map(|at| ffmpeg.still(&file.path, at, max_side.max(2), &part.0).ok())?;
         }
@@ -53,6 +56,13 @@ pub fn preview(
     } else {
         None
     }
+}
+
+/// Where in a video its still is: past a black start, and the same for copies, whose
+/// lengths differ by a few frames. Most lengths are near a whole second, so rounding
+/// to one gives both the same number.
+fn moment(length_ms: u64) -> u64 {
+    (length_ms + 500) / 1000 * 300
 }
 
 fn key(file: &MediaFile, max_side: u32) -> String {
@@ -75,7 +85,8 @@ fn photo(file: &MediaFile, max_side: u32, to: &Path) -> io::Result<()> {
     let side = |length: u32| ((f64::from(length) * k).round() as u32).max(1);
     let small = raster.resized(side(w), side(h));
     let mut out = io::BufWriter::new(fs::File::create(to)?);
-    JpegEncoder::new_with_quality(&mut out, 88)
+    let quality = if max_side < COMPARED_FROM { 88 } else { 95 };
+    JpegEncoder::new_with_quality(&mut out, quality)
         .encode_image(&small)
         .map_err(io::Error::other)?;
     out.into_inner()

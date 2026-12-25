@@ -117,3 +117,32 @@ fn a_video_shows_a_still() {
     // Without ffmpeg there is nothing to make one with.
     assert_eq!(preview(&film, 100, folder.path(), None), None);
 }
+
+/// At full size every pixel stays where it is, and all but the last few levels too.
+#[test]
+fn large_previews_keep_the_detail() {
+    let folder = tempfile::tempdir().expect("a temporary folder can be made");
+    let path = folder.path().join("a.png");
+    let sharp = RgbImage::from_fn(1200, 900, |x, y| {
+        let on = (x / 2 + y / 3) % 2 == 0;
+        Rgb(if on { [210, 200, 190] } else { [40, 50, 60] })
+    });
+    sharp.save(&path).expect("a picture can be saved");
+    for side in [2048, 8192] {
+        let shown = preview(&file(path.clone()), side, folder.path(), None);
+        let shown = image::open(shown.expect("a PNG can be shown")).expect("it is a picture");
+        let shown = shown.into_rgb8();
+        assert_eq!(shown.dimensions(), sharp.dimensions());
+        let far = shown.iter().zip(sharp.iter()).map(|(a, b)| a.abs_diff(*b));
+        let mean = far.map(f64::from).sum::<f64>() / sharp.len() as f64;
+        assert!(mean < 4.0, "off by {mean} on average");
+    }
+}
+
+#[test]
+fn copies_of_a_video_show_the_same_moment() {
+    assert_eq!(moment(5_000), 1_500);
+    assert_eq!(moment(4_984), moment(5_016));
+    assert_eq!(moment(60_000), moment(60_080));
+    assert_eq!(moment(400), 0);
+}

@@ -156,11 +156,16 @@ fn a_copy_of_either_of_two_shots_is_left_alone() {
     folder.put("one.jpg", &taken_at(&jpeg(&image, 90), 1));
     folder.put("two.jpg", &taken_at(&jpeg(&image, 85), 2));
     assert_eq!(groups(&folder.scan(MatchLevel::Resaved)), []);
+    folder.put("two again.jpg", &taken_at(&jpeg(&image, 80), 2));
+    assert_eq!(
+        groups(&folder.scan(MatchLevel::Resaved)),
+        [group(MatchLevel::Resaved, &["two again.jpg", "two.jpg"])]
+    );
     assert_eq!(
         groups(&folder.scan(MatchLevel::Similar)),
         [group(
             MatchLevel::Similar,
-            &["lost.png", "one.jpg", "two.jpg"]
+            &["lost.png", "one.jpg", "two again.jpg", "two.jpg"]
         )]
     );
 }

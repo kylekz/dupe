@@ -2,11 +2,12 @@
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
+    hash::Hash,
     io,
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -128,8 +129,8 @@ pub enum ScanError {
 /// 2. [`MatchLevel::Resaved`]: sets that look the same are gathered around the best of
 ///    them (most pixels, then most bytes), and each must match that one in detail. A
 ///    chain of near matches (one frame of a slow time-lapse to the next) therefore never
-///    grows into a group. Two known and different taken times in one group mean that
-///    copies of two shots cannot be told apart, and the group is given up.
+///    grows into a group. When the others then turn out to be of two known
+///    and different times, the best one could be a copy of either, and is left alone.
 /// 3. [`MatchLevel::Similar`], only when asked for: groups and single files that look
 ///    alike are joined, and the whole becomes one similar group. A picture and its
 ///    re-save lose their safe group that way when a burst shot sits beside them. That is
@@ -213,7 +214,7 @@ impl Scan<'_> {
                     .collect()
             };
             let photos = of(MediaKind::Photo);
-            self.meter.start(Stage::Photos, share(1), look_cost * 1.1);
+            self.meter.start(Stage::Photos, share(1), look_cost);
             found.extend(self.photos(&sets, &photos, options.level)?);
             let videos = of(MediaKind::Video);
             self.meter
@@ -462,7 +463,7 @@ impl Scan<'_> {
                 })
             })
             .collect();
-        let shelf: Shelf<Picture> = Shelf::new(256 << 20);
+        let shelf: Shelf<usize, Picture> = Shelf::new(256 << 20);
         let look = |i: usize| -> Option<Arc<Picture>> {
             shelf.get(i, Picture::bytes, || {
                 let mut picture = None;
@@ -528,27 +529,23 @@ impl Scan<'_> {
             .collect();
         self.check()?;
         lengths.sort_unstable();
-        // Videos in one run are each about as long as the next.
-        let runs: Vec<&[(u64, usize)]> = lengths
-            .chunk_by(|a, b| b.0 - a.0 <= matching::LENGTHS_APART_MS)
-            .collect();
+        let pairs = matching::about_as_long(&lengths);
         let Some(ffmpeg) = ffmpeg else {
-            let unknown = lengths.first().is_some_and(|l| l.0 == 0) && lengths.len() > 1;
-            return Ok((Vec::new(), unknown || runs.iter().any(|r| r.len() > 1)));
+            let unknown = lengths.len() > 1 && lengths[0].0 == 0;
+            return Ok((Vec::new(), unknown || !pairs.is_empty()));
         };
-        let mut start = vec![None; videos.len()];
-        let mut length = vec![0; videos.len()];
-        for run in runs.iter().filter(|r| r.len() > 1 && r[0].0 > 0) {
-            for &(ms, i) in *run {
-                // The same moments for all of them, or they would show different frames.
-                start[i] = Some(run[0].0);
-                length[i] = ms;
-            }
-        }
-        let shelf: Shelf<Clip> = Shelf::new(384 << 20);
-        let look = |i: usize| -> Option<Arc<Clip>> {
-            let ms = start[i]?;
-            shelf.get(i, Clip::bytes, || {
+        // Both of a pair are read at the same moments, or they would show different frames.
+        let moments: HashMap<(usize, usize), u64> =
+            pairs.iter().map(|p| ((p.a, p.b), p.length_ms)).collect();
+        let mut readings: Vec<(usize, u64)> = pairs
+            .iter()
+            .flat_map(|p| [(p.a, p.length_ms), (p.b, p.length_ms)])
+            .collect();
+        readings.sort_unstable();
+        readings.dedup();
+        let shelf: Shelf<(usize, u64), Clip> = Shelf::new(384 << 20);
+        let look = |i: usize, ms: u64| -> Option<Arc<Clip>> {
+            shelf.get((i, ms), Clip::bytes, || {
                 let mut clip = None;
                 self.read(sets[videos[i]][0], |f| {
                     clip = ffmpeg.clip(&f.path, ms, &self.cancel).ok();
@@ -557,48 +554,44 @@ impl Scan<'_> {
                 clip
             })
         };
-        let prints: Vec<Option<Vec<Vec<Fingerprint>>>> = (0..videos.len())
+        self.meter.expect(readings.len() as f64);
+        let prints: HashMap<(usize, u64), Vec<Vec<Fingerprint>>> = readings
             .into_par_iter()
-            .map(|i| {
+            .filter_map(|(i, ms)| {
                 let file = &self.files[sets[videos[i]][0]];
                 self.meter.reading(file);
-                let print = look(i).map(|clip| video::fingerprints(&clip));
+                let clip = look(i, ms);
                 self.meter.done(file, 1.0);
-                print
+                Some(((i, ms), video::fingerprints(&*clip?)))
             })
             .collect();
         self.check()?;
-        let mut links = Vec::new();
-        for run in runs {
-            for (n, &(ms, i)) in run.iter().enumerate() {
-                let near = run[n + 1..]
-                    .iter()
-                    .take_while(|other| other.0 - ms <= matching::LENGTHS_APART_MS);
-                for &(_, j) in near {
-                    let (a, b) = (i.min(j), i.max(j));
-                    let (Some(x), Some(y)) = (&prints[a], &prints[b]) else {
-                        continue;
-                    };
-                    let info = |i: usize| self.info(sets[videos[i]][0]);
-                    let (x, y) = matching::matching_frames(x, y);
-                    if let Some(level) = matching::compare_videos((&x, info(a)), (&y, info(b))) {
-                        let apart = x.iter().zip(&y).map(|(x, y)| matching::distance(x, y));
-                        links.push(Link {
-                            a,
-                            b,
-                            level,
-                            distance: apart.sum(),
-                        });
-                    }
-                }
-            }
-        }
+        let info = |i: usize| self.info(sets[videos[i]][0]);
+        let links: Vec<Link> = pairs
+            .iter()
+            .filter_map(|p| {
+                let look = |i| prints.get(&(i, p.length_ms));
+                let (x, y) = matching::matching_frames(look(p.a)?, look(p.b)?);
+                let apart = x.iter().zip(&y).map(|(x, y)| matching::distance(x, y));
+                Some(Link {
+                    a: p.a,
+                    b: p.b,
+                    level: matching::compare_videos((&x, info(p.a)), (&y, info(p.b)))?,
+                    distance: apart.sum(),
+                })
+            })
+            .collect();
         let confirm = |best: usize, others: &[usize]| -> Vec<usize> {
-            let Some(best) = look(best) else {
-                return Vec::new();
+            let same = |&i: &usize| {
+                let Some(&ms) = moments.get(&(best.min(i), best.max(i))) else {
+                    return false;
+                };
+                match (look(best, ms), look(i, ms)) {
+                    (Some(best), Some(other)) => matching::same_clip(&best, &other),
+                    _ => false,
+                }
             };
-            let same = |&i: &usize| look(i).is_some_and(|other| matching::same_clip(&best, &other));
-            others.par_iter().copied().filter(same).collect()
+            others.iter().copied().filter(same).collect()
         };
         let best = |i: usize| self.info(sets[videos[i]][0]).pixels().unwrap_or(0);
         let found = self.gather(
@@ -632,6 +625,7 @@ impl Scan<'_> {
             near[link.b].push((link.distance, link.a));
         }
         let islands = islands(members.len(), &near);
+        let linked: usize = islands.iter().map(Vec::len).sum();
         let groups: Vec<Vec<usize>> = islands
             .par_iter()
             .flat_map_iter(|island| {
@@ -644,6 +638,7 @@ impl Scan<'_> {
                     if self.progress.is_cancelled() {
                         break;
                     }
+                    self.meter.compared(file(hub), linked);
                     if !std::mem::replace(free.get_mut(&hub).expect("in the island"), false) {
                         continue;
                     }
@@ -662,13 +657,14 @@ impl Scan<'_> {
                         continue;
                     }
                     group.insert(0, hub);
+                    let infos = || group.iter().map(|&i| self.info(sets[members[i]][0]));
+                    if infos().any(|a| infos().any(|b| two_shots(a, b))) {
+                        // The others may still have copies among themselves.
+                        continue;
+                    }
                     group.iter().for_each(|&i| {
                         free.insert(i, false);
                     });
-                    let infos = || group.iter().map(|&i| self.info(sets[members[i]][0]));
-                    if infos().any(|a| infos().any(|b| two_shots(a, b))) {
-                        continue;
-                    }
                     let files: Vec<FileId> = group.iter().map(|&i| sets[members[i]][0]).collect();
                     let copies = group.iter().map(|&i| sets[members[i]].len()).sum();
                     self.show(copies, files[0], MatchLevel::Resaved, &files);
@@ -839,18 +835,18 @@ fn islands(count: usize, near: &[Vec<(u32, usize)>]) -> Vec<Vec<usize>> {
 }
 
 /// Keeps the last few large things made, up to a number of bytes.
-struct Shelf<T> {
+struct Shelf<K, T> {
     room: usize,
-    kept: Mutex<Kept<T>>,
+    kept: Mutex<Kept<K, T>>,
 }
 
-struct Kept<T> {
-    items: HashMap<usize, (Arc<T>, usize)>,
-    order: VecDeque<usize>,
+struct Kept<K, T> {
+    items: HashMap<K, (Arc<T>, usize)>,
+    order: VecDeque<K>,
     bytes: usize,
 }
 
-impl<T> Shelf<T> {
+impl<K: Copy + Eq + Hash, T> Shelf<K, T> {
     fn new(room: usize) -> Self {
         Self {
             room,
@@ -865,7 +861,7 @@ impl<T> Shelf<T> {
     /// The thing with this key, made now if it is not on the shelf.
     fn get(
         &self,
-        key: usize,
+        key: K,
         bytes: impl Fn(&T) -> usize,
         make: impl FnOnce() -> Option<T>,
     ) -> Option<Arc<T>> {
@@ -899,9 +895,13 @@ struct Meter<'a> {
     stage: Mutex<(f64, f64, f64)>,
     /// Work done in the running stage, in thousandths of a unit.
     work: AtomicU64,
+    compared: AtomicUsize,
 }
 
 const RECENT: usize = 8;
+
+/// The part of a stage spent reading files; comparing in detail takes the rest.
+const READING: f64 = 0.9;
 
 impl<'a> Meter<'a> {
     fn new(total: usize, progress: &'a Progress) -> Self {
@@ -911,6 +911,7 @@ impl<'a> Meter<'a> {
             total,
             stage: Mutex::new((0.0, 0.0, 1.0)),
             work: AtomicU64::new(0),
+            compared: AtomicUsize::new(0),
         }
     }
 
@@ -918,6 +919,7 @@ impl<'a> Meter<'a> {
         let mut now = self.stage.lock().unwrap_or_else(PoisonError::into_inner);
         *now = (now.1, now.1 + share, work.max(1e-9));
         self.work.store(0, Ordering::Relaxed);
+        self.compared.store(0, Ordering::Relaxed);
         let done = (now.0 * self.total as f64) as usize;
         self.progress.update(|s| {
             s.stage = stage;
@@ -925,17 +927,37 @@ impl<'a> Meter<'a> {
         });
     }
 
+    /// Corrects the work the running stage holds, once it is known.
+    fn expect(&self, work: f64) {
+        self.stage.lock().unwrap_or_else(PoisonError::into_inner).2 = work.max(1e-9);
+    }
+
     fn reading(&self, file: &MediaFile) {
         self.progress.update(|s| s.current = Some(file.rel.clone()));
     }
 
     fn done(&self, file: &MediaFile, work: f64) {
-        let before = self
-            .work
-            .fetch_add((work * 1000.0) as u64, Ordering::Relaxed);
-        let so_far = before as f64 / 1000.0 + work;
-        let (from, to, all) = *self.stage.lock().unwrap_or_else(PoisonError::into_inner);
-        let part = from + (to - from) * (so_far / all).min(1.0);
+        let so_far = self.add(work);
+        let all = self.stage.lock().unwrap_or_else(PoisonError::into_inner).2;
+        self.show(file, (so_far / all).min(1.0) * READING);
+    }
+
+    /// One of `all` pictures that look like another was compared in detail.
+    fn compared(&self, file: &MediaFile, all: usize) {
+        let so_far = self.compared.fetch_add(1, Ordering::Relaxed) + 1;
+        let part = (so_far as f64 / all.max(1) as f64).min(1.0);
+        self.show(file, READING + part * (1.0 - READING));
+    }
+
+    fn add(&self, work: f64) -> f64 {
+        let work = (work * 1000.0) as u64;
+        (self.work.fetch_add(work, Ordering::Relaxed) + work) as f64 / 1000.0
+    }
+
+    /// Moves the bar to `part` of the running stage.
+    fn show(&self, file: &MediaFile, part: f64) {
+        let (from, to, _) = *self.stage.lock().unwrap_or_else(PoisonError::into_inner);
+        let part = from + (to - from) * part;
         let done = ((part * self.total as f64) as usize).min(self.total);
         self.progress.update(|s| {
             s.done = s.done.max(done);

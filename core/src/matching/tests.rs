@@ -551,3 +551,22 @@ fn hashes_tell_files_apart() {
     );
     assert!(content_hash(&folder.path().join("nowhere")).is_err());
 }
+
+#[test]
+fn videos_pair_up_by_length() {
+    let pairs = |lengths: &[u64]| -> Vec<(usize, usize, u64)> {
+        let numbered: Vec<_> = lengths.iter().copied().zip(0..).collect();
+        let pairs = about_as_long(&numbered);
+        pairs.iter().map(|p| (p.a, p.b, p.length_ms)).collect()
+    };
+    assert_eq!(pairs(&[5_000, 5_250, 5_501]), [(0, 1, 5_000)]);
+    assert_eq!(pairs(&[0, 0, 100, 3_000]), []);
+    // One long run of lengths: neighbours still share a moment, and it is never the
+    // one of a much shorter video.
+    let run: Vec<u64> = (0..200).map(|n| 5_000 + n * 200).collect();
+    let found = pairs(&run);
+    assert_eq!(found.len(), 199);
+    for (a, _, length) in found {
+        assert!(length <= run[a] && run[a] <= length + length / 10);
+    }
+}

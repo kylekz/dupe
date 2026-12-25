@@ -23,6 +23,38 @@ pub(crate) use detail::{same_clip, same_picture};
 /// by a frame of picture and a few of sound.
 pub(crate) const LENGTHS_APART_MS: u64 = 250;
 
+/// Two videos to compare, and the length whose parts are the moments to look at.
+pub(crate) struct LengthPair {
+    /// The lower and the higher of the two numbers they came with.
+    pub(crate) a: usize,
+    pub(crate) b: usize,
+    pub(crate) length_ms: u64,
+}
+
+/// The videos of about one length, out of `lengths` (milliseconds, number) in order.
+///
+/// A video is read once for every `length_ms` it is in a pair with, so pairs share them:
+/// one stands for all lengths up to a tenth above it.
+pub(crate) fn about_as_long(lengths: &[(u64, usize)]) -> Vec<LengthPair> {
+    let mut pairs = Vec::new();
+    let mut shared = 0;
+    for (n, &(ms, i)) in lengths.iter().enumerate() {
+        if ms > shared + shared / 10 {
+            shared = ms;
+        }
+        let near = lengths[n + 1..]
+            .iter()
+            .take_while(|other| other.0 - ms <= LENGTHS_APART_MS);
+        // Without a length there are no moments to look at.
+        pairs.extend(near.filter(|_| ms > 0).map(|&(_, j)| LengthPair {
+            a: i.min(j),
+            b: i.max(j),
+            length_ms: shared,
+        }));
+    }
+    pairs
+}
+
 /// The most copies of one picture that are looked for by looks.
 pub(crate) const MOST_COPIES: usize = 24;
 

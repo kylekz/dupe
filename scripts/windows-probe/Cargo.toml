@@ -1,0 +1,10 @@
+# Asks the system it runs on how files behave, so that results from Wine can be
+# told apart from results on Windows. See ../README.md.
+[package]
+name = "windows-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not a member of the app's workspace.
+[workspace]

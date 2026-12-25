@@ -30,7 +30,8 @@ pub struct ScanOptions {
     pub subfolders: bool,
     /// Leave out the short clip of a Live Photo (`IMG_1.MOV` beside `IMG_1.HEIC`).
     pub skip_live_clips: bool,
-    /// Folders never entered: trash folders in use now or before.
+    /// Folders never entered: trash folders in use now or before. Files in here are
+    /// left out too.
     pub exclude: Vec<PathBuf>,
     /// Folder names never entered anywhere under the root (`!trash` beside each file).
     pub exclude_names: Vec<String>,
@@ -122,7 +123,7 @@ struct Walk<'a> {
     /// The root as given and as the system resolves it: the excluded folders may be
     /// written through other links or drive letters.
     roots: Vec<PathBuf>,
-    /// [`key`]s of the folders not to enter, resolved and not.
+    /// [`key`]s of what to leave out, resolved and not.
     exclude: HashSet<String>,
     exclude_names: HashSet<String>,
 }
@@ -239,7 +240,11 @@ impl<'a> Walk<'a> {
         }
 
         if kind.is_dir() {
-            if !self.options.subfolders || self.is_excluded(&rel, &name) {
+            if !self.options.subfolders
+                || self.exclude_names.contains(&fold(&name))
+                || is_never_entered(&name)
+                || self.is_excluded(&rel)
+            {
                 return None;
             }
             // Windows drops a dot or space from the end of a name, so this path could
@@ -252,6 +257,9 @@ impl<'a> Walk<'a> {
         }
 
         let format = format.filter(|_| kind.is_file())?;
+        if self.is_excluded(&rel) {
+            return None;
+        }
         let live = matches!(format, Format::Heic | Format::Jpeg)
             .then(|| path.file_stem().map(fold))
             .flatten();
@@ -285,15 +293,9 @@ impl<'a> Walk<'a> {
         live
     }
 
-    fn is_excluded(&self, rel: &Path, name: &OsStr) -> bool {
-        if self.exclude_names.contains(&fold(name)) || is_never_entered(name) {
-            return true;
-        }
+    fn is_excluded(&self, rel: &Path) -> bool {
         !self.exclude.is_empty()
-            && self
-                .roots
-                .iter()
-                .any(|root| self.exclude.contains(&key(&root.join(rel))))
+            && (self.roots.iter()).any(|root| self.exclude.contains(&key(&root.join(rel))))
     }
 
     /// Opens the headers of the few videos that have a photo of the same name

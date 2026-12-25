@@ -121,10 +121,16 @@ fn trash_folders_are_never_entered() {
         "2019/deep/!trash/in/a.jpg",
         "2019/a.jpg",
         "other/Dupe trash/a.jpg",
+        "other/one of ours.jpg",
         "!trash.jpg",
     ]);
     let options = ScanOptions {
-        exclude: vec![root.path().join("Dupe trash"), "missing".into(), "".into()],
+        exclude: vec![
+            root.path().join("Dupe trash"),
+            root.path().join("other/one of ours.jpg"),
+            "missing".into(),
+            "".into(),
+        ],
         exclude_names: vec!["!trash".into()],
         ..options(root.path())
     };

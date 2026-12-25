@@ -1017,6 +1017,15 @@ fn trash_folders_for_a_scan() {
     );
     let other = tempfile::tempdir().unwrap();
     assert_eq!(journal.trash_folders(other.path()), Vec::<PathBuf>::new());
+
+    // A photo of the person's own in one of them is looked at, and the copies are not.
+    world.write("!trash/2024/mine.jpg", "mine");
+    let expected = [
+        world.path("2024/!trash"),
+        world.path("!trash/2024/a (2).jpg"),
+        world.path("!trash/2024/a.jpg"),
+    ];
+    assert_eq!(journal.trash_folders(world.root()), expected);
 }
 
 #[test]

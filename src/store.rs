@@ -76,9 +76,12 @@ pub enum Filter {
     /// Resized or re-saved, and similar shots.
     Resaved,
     Videos,
+    /// With a file the last clean-up could not move. Offered only when there are any.
+    NotMoved,
 }
 
 impl Filter {
+    /// The ones always offered.
     pub const ALL: [Self; 5] = [
         Self::All,
         Self::NeedsPick,
@@ -94,6 +97,7 @@ impl Filter {
             Self::Identical => "Identical",
             Self::Resaved => "Resized or re-saved",
             Self::Videos => "Videos",
+            Self::NotMoved => "Not moved",
         }
     }
 }
@@ -137,6 +141,10 @@ pub struct Moved {
     pub bytes: u64,
     /// The files that stayed where they were, and why.
     pub failed: Vec<(PathBuf, Trouble)>,
+    /// The files in `failed` that should have moved.
+    pub stayed: HashMap<FileId, Trouble>,
+    /// The kept files in `failed`: they stayed under their old name.
+    pub unnamed: HashMap<FileId, Trouble>,
 }
 
 /// Shared data compared by identity, so setting a signal to it never walks it.
@@ -966,6 +974,10 @@ impl Store {
         self.filter.get()
     }
 
+    pub fn filter_untracked(&self) -> Filter {
+        self.filter.get_untracked()
+    }
+
     pub fn set_filter(&self, filter: Filter) {
         self.filter.set(filter);
     }
@@ -987,6 +999,13 @@ impl Store {
                     Filter::Identical => report.groups[id].level == MatchLevel::Identical,
                     Filter::Resaved => report.groups[id].level > MatchLevel::Identical,
                     Filter::Videos => kind(id) == Some(MediaKind::Video),
+                    Filter::NotMoved => self.moved.with(|moved| {
+                        moved.as_ref().is_some_and(|moved| {
+                            let files = &report.groups[id].files;
+                            !moved.stayed.is_empty()
+                                && files.iter().any(|f| moved.stayed.contains_key(f))
+                        })
+                    }),
                 })
                 .collect()
         })
@@ -1008,6 +1027,15 @@ impl Store {
     /// The last clean-up, to say what it did and to undo it.
     pub fn moved(&self) -> Option<Shared<Moved>> {
         self.moved.get()
+    }
+
+    /// Why the last clean-up left `file` where it was, or a kept one under its old name.
+    pub fn stayed(&self, file: FileId) -> Option<Trouble> {
+        self.moved.with(|moved| {
+            let moved = moved.as_ref()?;
+            let why = moved.stayed.get(&file).or_else(|| moved.unnamed.get(&file));
+            why.cloned()
+        })
     }
 
     /// Moves what the plan says, in the background. Nothing while the plan
@@ -1124,17 +1152,38 @@ impl Store {
             // Another scan's review took its place.
             return;
         }
-        self.change_done(|done| done.add(report, &planned.plan, &moved));
-        let moved = Moved::new(moved, outcome.failed);
-        // A try that moved nothing leaves the last clean-up to be undone.
-        let moved = match self.moved.get_untracked() {
-            Some(last) if moved.files == 0 => Moved {
-                failed: moved.failed,
-                ..(*last).clone()
-            },
-            _ => moved,
+        // By the paths that were asked for: before `done` takes in the new names.
+        let trouble = |files: &mut dyn Iterator<Item = FileId>| -> HashMap<FileId, Trouble> {
+            if outcome.failed.is_empty() {
+                return HashMap::new();
+            }
+            let why: HashMap<_, _> = outcome.failed.iter().map(|(p, t)| (p, t)).collect();
+            files
+                .filter_map(|id| {
+                    let path = untracked(|| self.path_of(id))?;
+                    Some((id, (*why.get(&path)?).clone()))
+                })
+                .collect()
         };
-        self.moved.set(Some(Shared::new(moved)));
+        let stayed = trouble(&mut planned.plan.moves.iter().map(|m| m.file));
+        let unnamed = trouble(&mut planned.plan.renames.iter().map(|r| r.file));
+        self.change_done(|done| done.add(report, &planned.plan, &moved));
+        let (mut files, mut bytes) = in_trash_size(&moved);
+        let mut batch = moved;
+        if files == 0
+            && let Some(last) = self.moved.get_untracked()
+        {
+            // A try that moved nothing leaves the last clean-up to be undone.
+            (files, bytes, batch) = (last.files, last.bytes, last.batch.clone());
+        }
+        self.moved.set(Some(Shared::new(Moved {
+            batch,
+            files,
+            bytes,
+            failed: outcome.failed,
+            stayed,
+            unnamed,
+        })));
         self.replan();
     }
 
@@ -1176,8 +1225,13 @@ impl Store {
             match batches.iter().find(|b| b.id == moved.batch.id) {
                 Some(now) if *now == moved.batch => {}
                 Some(now) => {
-                    let now = Moved::new(now.clone(), moved.failed.clone());
-                    self.moved.set(Some(Shared::new(now)));
+                    let (files, bytes) = in_trash_size(now);
+                    self.moved.set(Some(Shared::new(Moved {
+                        batch: now.clone(),
+                        files,
+                        bytes,
+                        ..(*moved).clone()
+                    })));
                 }
                 None if moved.files > 0 => self.moved.set(None),
                 None => {}
@@ -1472,21 +1526,6 @@ impl Counter {
     }
 }
 
-impl Moved {
-    fn new(batch: Batch, failed: Vec<(PathBuf, Trouble)>) -> Self {
-        let in_trash = || {
-            let entries = batch.entries.iter();
-            entries.filter(|e| e.state == EntryState::InTrash)
-        };
-        Self {
-            files: in_trash().count(),
-            bytes: in_trash().map(|e| e.size).sum(),
-            failed,
-            batch,
-        }
-    }
-}
-
 /// Why a whole move did not begin.
 fn not_moved(error: &io::Error) -> String {
     match error.kind() {
@@ -1524,13 +1563,19 @@ fn went_wrong(restored: &Report) -> Option<String> {
     (!said.is_empty()).then(|| said.join(" "))
 }
 
+fn still_in_trash(batch: &Batch) -> impl Iterator<Item = &Entry> {
+    let entries = batch.entries.iter();
+    entries.filter(|e| e.state == EntryState::InTrash)
+}
+
 fn in_trash(batch: &Batch) -> Vec<PathBuf> {
-    batch
-        .entries
-        .iter()
-        .filter(|e| e.state == EntryState::InTrash)
-        .map(|e| e.trashed.clone())
-        .collect()
+    still_in_trash(batch).map(|e| e.trashed.clone()).collect()
+}
+
+/// How many files, and how large together.
+fn in_trash_size(batch: &Batch) -> (usize, u64) {
+    let size = still_in_trash(batch).map(|e| e.size).sum();
+    (still_in_trash(batch).count(), size)
 }
 
 fn scan_options(engine: &dyn Engine, root: PathBuf, settings: &FolderSettings) -> ScanOptions {
@@ -1589,7 +1634,9 @@ pub const STAGES: [(Stage, &str); 4] = [
 pub fn filter_counts(store: Store) -> Memo<HashMap<Filter, usize>> {
     computed(move || {
         Filter::ALL
+            .into_iter()
+            .chain([Filter::NotMoved])
             .map(|filter| (filter, store.groups(filter).len()))
-            .into()
+            .collect()
     })
 }

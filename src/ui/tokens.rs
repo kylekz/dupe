@@ -64,6 +64,8 @@ colors! {
     strip = "strip";
     on_strip = "strip-foreground";
     strip_muted = "strip-muted";
+    /// Errors on a strip, which is dark in both appearances.
+    strip_danger = "strip-destructive";
     /// Buttons on a strip.
     strip_raise = "strip-raise";
     strip_raise_hover = "strip-raise-hover";

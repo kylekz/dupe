@@ -73,7 +73,7 @@ impl Item {
             disk::plain_file(&self.trashed).is_some_and(|now| {
                 now.len() == self.seen.size
                     // Edited where it lies.
-                    || Mark::of(&self.trashed).is_ok_and(|now| self.seen.is_surely(&now))
+                    || Mark::of(&self.trashed).is_ok_and(|now| self.seen.is(&now))
             })
         };
         match self.state {

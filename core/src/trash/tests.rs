@@ -247,6 +247,22 @@ fn modified(path: &Path) -> SystemTime {
     fs::metadata(path).unwrap().modified().unwrap()
 }
 
+/// Whether an edited file is known again by when it was created. Not on Wine,
+/// where that time changes with the content.
+fn knows_edited_files() -> bool {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("file");
+    let created = || fs::metadata(&file).unwrap().created().ok();
+    put(&file, "one");
+    let before = created();
+    put(&file, "one and more");
+    let known = created() == before;
+    if !known {
+        eprintln!("skipped: created times are not kept here");
+    }
+    known
+}
+
 /// A folder on another file system than the temporary one, if this machine has one.
 fn other_drive() -> Option<TempDir> {
     let here = tempfile::tempdir().ok()?;

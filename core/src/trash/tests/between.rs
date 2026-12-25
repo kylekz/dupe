@@ -190,6 +190,24 @@ fn a_restored_file_does_not_pass_for_the_kept_one() {
     assert_eq!(world.files().len(), 4);
 }
 
+/// Another photo has the kept file's new name now: it is not renamed for it.
+#[test]
+fn a_stranger_does_not_pass_for_the_kept_file() {
+    let world = World::new();
+    let photo = world.write("photo.jpg", "one");
+    let kept = world.write("photo (1).jpg", "one, but better");
+    let (batch, _) = world.run_all(
+        &in_scanned(),
+        &[ask(&photo, &kept)],
+        &[rename(&kept, "photo.jpg")],
+    );
+    fs::remove_file(&photo).unwrap();
+    world.write("photo.jpg", "a stranger");
+    let report = restore(&world, &batch);
+    assert_eq!(report.elsewhere[0].to, world.path("photo (restored).jpg"));
+    assert_eq!(world.files()["photo.jpg"], "a stranger");
+}
+
 /// The kept file made way for one that then could not come back.
 #[test]
 fn a_kept_file_keeps_its_new_name_when_nothing_comes_back() {
@@ -306,11 +324,8 @@ fn a_file_edited_in_the_trash_folder_comes_back() {
     let kept = world.write("k.jpg", "one");
     let loser = world.write("a.jpg", "one");
     let (batch, _) = world.run(&in_scanned(), &[ask(&loser, &kept)]);
-    let created = || fs::metadata(&batch.entries[0].trashed).unwrap().created();
-    let before = created().ok();
     put(&batch.entries[0].trashed, "one, and a caption");
-    if before.is_none() || created().ok() != before {
-        eprintln!("skipped: created times are not kept here, as on Wine");
+    if !knows_edited_files() {
         return;
     }
     assert_eq!(world.journal().batches().len(), 1);

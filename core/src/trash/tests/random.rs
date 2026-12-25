@@ -328,7 +328,7 @@ fn play_with_places(mut dice: Dice) -> usize {
             let kept = there.swap_remove(dice.roll(there.len()));
             there.retain(|_| dice.one_in(2));
             let moves: Vec<_> = there.iter().map(|path| ask(path, &kept)).collect();
-            let renames = [rename(&kept, *dice.pick(&NAMES))];
+            let renames = [rename(&kept, dice.pick(&NAMES))];
             let before = world.files();
             let place = dice.pick(&places);
             let (batch, report) = journal

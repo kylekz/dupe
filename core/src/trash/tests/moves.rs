@@ -760,6 +760,9 @@ fn a_kept_file_takes_the_plain_name_and_gives_it_back() {
 
 #[test]
 fn a_kept_file_edited_since_still_gives_the_name_back() {
+    if !knows_edited_files() {
+        return;
+    }
     let world = World::new();
     let plain = world.write("photo.jpg", "small");
     let marked = world.write("photo (1).jpg", "the larger one");

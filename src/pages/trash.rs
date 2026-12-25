@@ -22,14 +22,6 @@ const COLUMNS: [f32; 5] = [0.34, 0.17, 0.25, 0.11, 0.13];
 /// The same with large text, where names can be cut and a size cannot.
 const LARGE_COLUMNS: [f32; 5] = [0.3, 0.16, 0.22, 0.14, 0.18];
 
-/// The system's own words for showing a folder.
-const SHOW: &str = if cfg!(windows) {
-    "Show in File Explorer"
-} else if cfg!(target_os = "macos") {
-    "Show in Finder"
-} else {
-    "Show in file manager"
-};
 const EMPTY: &str = if cfg!(windows) {
     "Empty into Recycle Bin…"
 } else if cfg!(target_os = "macos") {
@@ -38,10 +30,23 @@ const EMPTY: &str = if cfg!(windows) {
     "Empty into system trash…"
 };
 
+/// Emptying only moves the files on: the space is free when that is emptied too.
+const STILL_TAKES: &str = if cfg!(windows) {
+    "It still takes up space until you empty this folder and the Recycle Bin."
+} else {
+    "It still takes up space until you empty this folder and the system’s trash."
+};
+const STILL_TAKE: &str = if cfg!(windows) {
+    "These still take up space until you empty this folder and the Recycle Bin."
+} else {
+    "These still take up space until you empty this folder and the system’s trash."
+};
+
 /// What was moved, clean-up by clean-up.
 #[component]
 pub fn Trash() -> impl IntoElement {
     let store = store();
+    store.keep_looking();
     back_keys(store, move || !store.is_asking());
     let left = computed(move || {
         let batches = store.batches();
@@ -76,8 +81,8 @@ pub fn Trash() -> impl IntoElement {
                     .semibold(),
                     move || match left.get().0 {
                         0 => "Files you move show up here.",
-                        1 => "It still takes up space until you empty the folder.",
-                        _ => "These still take up space until you empty the folder.",
+                        1 => STILL_TAKES,
+                        _ => STILL_TAKE,
                     },
                 ))
                 .child(
@@ -134,7 +139,7 @@ fn header(store: Store) -> impl IntoElement {
             move || store.batches().len() < 2,
             move || {
                 button()
-                    .label(SHOW)
+                    .label(format::SHOW)
                     .disabled(move || store.batches().is_empty())
                     .on_press(move || {
                         if let Some(folder) = untracked(folder) {
@@ -147,12 +152,16 @@ fn header(store: Store) -> impl IntoElement {
 
 /// Every clean-up in one list.
 fn files(store: Store) -> impl IntoElement {
-    let listing = computed(move || Rc::new(Listing::new(store.batches(), &store.returned())));
+    let listing = computed(move || {
+        let (batches, returned) = (store.batches(), store.returned());
+        Rc::new(Listing::new(batches, &returned, &store.unlisted()))
+    });
     let count = computed(move || listing.with(|l| l.rows.len()));
+    let focus = RowFocus::new();
     when(
         move || count.get() > 0,
         move || {
-            list(count, move |at| row(store, listing, at))
+            list(count, move |at| row(store, listing, focus, at))
                 .key_at(move |at| listing.with(|l| hash(&l.key(at))))
                 .estimated_item_size(px(59.0))
                 .content_padding_top(px(26.0))
@@ -192,7 +201,12 @@ fn hash(value: &impl std::hash::Hash) -> u64 {
 
 /// A row of any kind. Rows are used again for others as the list scrolls, so
 /// each reads what it shows by its place.
-fn row(store: Store, listing: Memo<Rc<Listing>>, at: Position) -> impl IntoElement {
+fn row(
+    store: Store,
+    listing: Memo<Rc<Listing>>,
+    focus: RowFocus,
+    at: Position,
+) -> impl IntoElement {
     let row = computed(move || listing.with(|l| l.row(at.index()).cloned()));
     let kind = computed(move || row.with(|row| row.as_ref().map(std::mem::discriminant)));
     let corners = computed(move || listing.with(|l| l.corners(at.index())));
@@ -208,9 +222,13 @@ fn row(store: Store, listing: Memo<Rc<Listing>>, at: Position) -> impl IntoEleme
                     kind.get();
                     Some(match untracked(|| row.get())? {
                         Row::Heading { .. } => heading(store, listing, row).into_element(),
-                        Row::Note { .. } => note(store, listing, row, corners).into_element(),
+                        Row::Note { .. } | Row::Unlisted { .. } => {
+                            note(store, listing, row, corners).into_element()
+                        }
                         Row::Columns { .. } => columns().into_element(),
-                        Row::File { .. } => file(store, listing, row, corners).into_element(),
+                        Row::File { .. } => {
+                            file(store, listing, row, corners, focus, at).into_element()
+                        }
                         Row::AllBack { .. } => text("Everything is back where it came from.")
                             .type_subheading()
                             .font_weight(FontWeight::NORMAL)
@@ -224,6 +242,7 @@ fn row(store: Store, listing: Memo<Rc<Listing>>, at: Position) -> impl IntoEleme
 fn section_of(row: Memo<Option<Row>>) -> impl Fn() -> Option<usize> + Copy + 'static {
     move || {
         Some(match row.get()? {
+            Row::Unlisted { .. } => return None,
             Row::Heading { section }
             | Row::Note { section, .. }
             | Row::Columns { section }
@@ -253,10 +272,11 @@ fn heading(store: Store, listing: Memo<Rc<Listing>>, row: Memo<Option<Row>>) -> 
         }
     };
     let count = computed(move || {
-        let batch = section().and_then(|s| listing.with(|l| l.batch(s).cloned()));
-        let entries = batch.map_or(Vec::new(), |b| b.entries);
-        let left = entries.iter().filter(|e| e.state == EntryState::InTrash);
-        left.count()
+        listing.with(|l| {
+            let entries = section().and_then(|s| Some(&l.batch(s)?.entries));
+            let left = entries.into_iter().flatten();
+            left.filter(|e| e.state == EntryState::InTrash).count()
+        })
     });
     let batch =
         move || untracked(section).and_then(|s| listing.with_untracked(|l| l.batch(s).cloned()));
@@ -269,7 +289,15 @@ fn heading(store: Store, listing: Memo<Rc<Listing>>, row: Memo<Option<Row>>) -> 
         .gap_y(px(6.0))
         .pb(px(14.0))
         // The first one has the page's own room above it.
-        .style_with(move |s| s.pt(px(if section() == Some(0) { 0.0 } else { 34.0 })))
+        .style_with(move |s| {
+            let first = section() == Some(0);
+            let alone = listing.with(|l| l.unlisted.is_empty());
+            s.pt(px(match (first, alone) {
+                (true, true) => 0.0,
+                (true, false) => 20.0,
+                _ => 34.0,
+            }))
+        })
         .child(
             view()
                 .flex_row()
@@ -304,7 +332,7 @@ fn heading(store: Store, listing: Memo<Rc<Listing>>, row: Memo<Option<Row>>) -> 
                     move || {
                         [
                             button()
-                                .label(SHOW)
+                                .label(format::SHOW)
                                 .size(ButtonSize::Small)
                                 .on_press(move || {
                                     if let Some(folder) = batch().as_ref().and_then(trash_folder) {
@@ -351,6 +379,7 @@ fn note(
 ) -> impl IntoElement {
     let note = computed(move || match row.get()? {
         Row::Note { section, note } => listing.with(|l| l.note(section, note).cloned()),
+        Row::Unlisted { note } => listing.with(|l| l.unlisted.get(note).cloned()),
         _ => None,
     });
     let show = computed(move || note.with(|note| note.as_ref()?.show.clone()));
@@ -384,7 +413,7 @@ fn note(
                     move || show.with(Option::is_some),
                     move || {
                         button()
-                            .label(SHOW)
+                            .label(format::SHOW)
                             .size(ButtonSize::Small)
                             .on_press(move || {
                                 if let Some(path) = show.get_untracked() {
@@ -432,7 +461,12 @@ fn file(
     listing: Memo<Rc<Listing>>,
     row: Memo<Option<Row>>,
     corners: Memo<Corners>,
+    focus: RowFocus,
+    at: Position,
 ) -> impl IntoElement {
+    let restore = element_ref();
+    let heir = move |gone| listing.with(|l| l.file_near(gone));
+    let leave = focus.row(restore, move || at.index(), heir);
     let file = computed(move || match row.get()? {
         Row::File { section, entry, .. } => listing.with(|l| l.file(section, entry)),
         _ => None,
@@ -522,8 +556,10 @@ fn file(
                         })
                     })
                     .disabled(busy(store))
+                    .element_ref(&restore)
                     .on_press(move || {
                         if let Some(file) = file.get_untracked() {
+                            leave();
                             store.restore_file(&file.batch, &file.entry);
                         }
                     }),

@@ -91,10 +91,15 @@ impl Store {
                     Ok(Err(ScanError::Root(error))) => {
                         log::error!("scan: {error}");
                         this.page.set(Page::Start);
-                        this.say(format!(
-                            "The scan stopped: {} can’t be read any more.",
-                            this.folder_label()
-                        ));
+                        this.say(if error.kind() == io::ErrorKind::InvalidInput {
+                            // The engine's own words: it is not one to scan.
+                            error.to_string()
+                        } else {
+                            format!(
+                                "The scan stopped: {} can’t be read any more.",
+                                this.folder_label()
+                            )
+                        });
                     }
                     Err(error) => {
                         log::error!("scan: {error}");

@@ -39,6 +39,15 @@ pub fn PlacePicker(props: PlacePickerProps) -> impl IntoElement {
     let store = store();
     store.keep_checking();
     let wide = props.wide.get_untracked();
+    // What is being typed may not be a name yet when the user leaves. Its
+    // first letters would be the setting: then it was not meant as one.
+    let before = (store.folder(), store.trash_name());
+    cleanup(move || {
+        let now = untracked(|| (store.folder(), store.trash_name()));
+        if now.0 == before.0 && store.name_problem(&now.1).is_some() {
+            store.name_trash(&before.1);
+        }
+    });
     let own_name = move || store.setting(|s| name_of(&s.trash).map(str::to_owned));
     let own_folder = move || {
         store.setting(|s| match &s.trash {
@@ -164,6 +173,23 @@ pub fn PlacePicker(props: PlacePickerProps) -> impl IntoElement {
         },
     )
     .otherwise(sentence);
+    let hidden = computed(move || store.hidden_photos());
+    let explained = view().gap(px(8.0)).child(explained).child(when(
+        move || problem.with(Option::is_none) && hidden.with(Option::is_some),
+        move || {
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(icon(IconName::Warning, 18.0))
+                .child(
+                    text(move || or_blank(hidden.get().unwrap_or_default()))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .when(!wide, |t| t.type_small()),
+                )
+        },
+    ));
     view()
         .gap(px(if wide { 16.0 } else { 14.0 }))
         .child(options)
@@ -183,22 +209,19 @@ pub fn PlacePicker(props: PlacePickerProps) -> impl IntoElement {
         })
 }
 
-/// The review's Change… button and what it opens.
-pub fn place_popover() -> impl IntoElement {
-    let open = signal(false);
-    popover()
+/// The review's Change… button and what it opens. The owner holds `open`: the
+/// button must stay in its place meanwhile, or the popover would move with it.
+pub fn place_popover(open: Signal<bool>) -> impl IntoElement {
+    // Files began to move, and the button is no longer there.
+    cleanup(move || open.set(false));
+    let inside = element_ref();
+    popover(open, inside)
         .placement(Placement::Top)
         // Clear of the footer it opens from.
         .offset(px(24.0))
-        .open(move || Some(open.get()))
-        .on_open_change(move |e: &nsh_base::PopoverEvent| {
-            if let nsh_base::PopoverEvent::OpenChange(next, _) = e {
-                open.set(*next);
-            }
-        })
         .trigger(button().label("Change…").size(ButtonSize::XSmall))
         .child(
-            view()
+            popover_panel(inside, "Where should duplicates go?")
                 .w(px(398.0))
                 .gap(px(14.0))
                 .child(text("Where should duplicates go?").type_subheading())

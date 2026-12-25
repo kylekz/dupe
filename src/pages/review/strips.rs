@@ -2,7 +2,10 @@
 
 use std::{rc::Rc, time::Duration};
 
-use dupe_core::{FileId, GroupId, MatchLevel, MediaKind, ScanReport, SkipReason, rules::DecidedBy};
+use dupe_core::{
+    FileId, GroupId, MatchLevel, MediaKind, ScanReport, SkipReason, rules::DecidedBy,
+    trash::Trouble,
+};
 use nsh_core::{
     EllipsizeMode,
     element::desktop::{MenuItem, popup_menu_at},
@@ -11,14 +14,17 @@ use nsh_core::{
 };
 
 use super::{
-    super::scanning::{LeftOut, left_out_dialog, left_out_line},
+    super::{
+        NO_FFMPEG, match_kind,
+        scanning::{LeftOut, left_out_dialog, left_out_line},
+    },
     folders::folder_label,
     rules::rule_name,
     sheet::{FRAME_GAP, Piece, Row, STRIP_GAP, STRIP_PADDING, Sheet},
 };
 use crate::{
     format,
-    store::{Fate, Filter, GroupState, Page, Store, filter_counts, reason},
+    store::{Fate, Filter, GroupState, Page, Store, filter_counts},
     ui::*,
 };
 
@@ -159,11 +165,12 @@ fn filters(store: Store, choose: impl Fn(Filter) + Copy + 'static) -> impl IntoE
         .px(px(LEFT))
         .pb(px(10.0))
         .children(Filter::ALL.map(one))
-        // Only when a move left something behind.
-        .child(when(
-            move || count(Filter::NotMoved) > 0 || store.filter() == Filter::NotMoved,
-            move || one(Filter::NotMoved),
-        ))
+        .children(Filter::SOMETIMES.map(|filter| {
+            when(
+                move || count(filter) > 0 || store.filter() == filter,
+                move || one(filter),
+            )
+        }))
 }
 
 /// The filter lets nothing through.
@@ -180,9 +187,10 @@ fn nothing_here(store: Store, choose: impl Fn(Filter) + Copy + 'static) -> impl 
         ),
         Filter::Resaved => (
             "Nothing resized or re-saved",
-            "Every group found is of identical files.",
+            "The copies found are all identical files.",
         ),
         Filter::Videos => ("No videos", "Every group found is of pictures."),
+        Filter::Similar => ("No similar shots", "Every group found is of copies."),
         Filter::NotMoved => ("Everything moved", "No file was left behind."),
     });
     view()
@@ -263,8 +271,6 @@ fn notes(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoElement {
         },
     )
 }
-
-const NO_FFMPEG: &str = "Re-saved videos were not compared, since that needs ffmpeg.";
 
 /// A row of the list: strips side by side, as tall as the tallest.
 fn row_of_strips(shared: Shared, row: Memo<Option<Row>>) -> impl IntoElement {
@@ -395,7 +401,6 @@ fn title(store: Store, group: GroupId) -> Option<String> {
 
 /// What decided a group, and what kind of match it is.
 fn headline(store: Store, group: GroupId, state: &GroupState, planned: bool) -> (String, String) {
-    let copies = state.files.len();
     let about = store.report(|r| {
         let group = r.groups.get(group)?;
         Some((group.level, r.files.get(*group.files.first()?)?.kind()))
@@ -403,12 +408,7 @@ fn headline(store: Store, group: GroupId, state: &GroupState, planned: bool) -> 
     let (level, kind) = about
         .flatten()
         .unwrap_or((MatchLevel::Resaved, MediaKind::Photo));
-    let what = match (level, kind) {
-        (MatchLevel::Identical, _) => format!("Identical, {copies} copies"),
-        (MatchLevel::Resaved, MediaKind::Photo) => format!("Same picture, {copies} copies"),
-        (MatchLevel::Resaved, MediaKind::Video) => format!("Same video, {copies} copies"),
-        (MatchLevel::Similar, _) => format!("Similar shots, {copies} files"),
-    };
+    let what = match_kind(level, kind, state.files.len());
     match state.by {
         Some(DecidedBy::You) => ("Your pick.".into(), what),
         Some(DecidedBy::Rule(rule)) => (format!("{}.", rule_name(rule)), what),
@@ -450,6 +450,21 @@ fn strip_header(
         let name = group.get().and_then(|g| title(store, g));
         name.unwrap_or_default()
     };
+    // Back from the comparison the keyboard goes on where it was, or at the
+    // group that was compared last.
+    let compare = element_ref();
+    let compared = stored(None::<GroupId>);
+    effect(move || match store.page() {
+        Page::Compare(group) => {
+            compared.replace(Some(group));
+        }
+        page => {
+            let last = compared.replace(None);
+            if page == Page::Review && last.is_some() && last == group.get_untracked() {
+                compare.focus();
+            }
+        }
+    });
     view()
         .flex_row()
         .items_center()
@@ -505,6 +520,7 @@ fn strip_header(
                             Some(format!("Compare the copies of {}", name()).into())
                         })
                         .variant(ButtonVariant::Strip)
+                        .element_ref(&compare)
                         .on_press(move || {
                             if let Some(group) = group.get_untracked() {
                                 store.go(Page::Compare(group));
@@ -535,10 +551,13 @@ fn frame(
     });
     // Why the last move left it, or its old name, as it was.
     let trouble = computed(move || {
-        let trouble = store.stayed(id.get()?)?;
-        let why = reason(&trouble);
+        let why = store.stayed(id.get()?)?;
         if to_trash.get() {
-            Some(format!("Not moved. {why}"))
+            let again = match why {
+                Trouble::Changed => " Scan again to include it.",
+                _ => "",
+            };
+            Some(format!("Not moved. {why}{again}"))
         } else if kept.get() {
             Some(format!("Kept its old name. {why}"))
         } else {
@@ -573,11 +592,14 @@ fn frame(
         let (name, about) = (name.get(), about.get());
         let mut label = match (kept.get(), gone.get()) {
             (true, _) => format!("Keeping {name}"),
-            (_, true) => format!("{name}, in the trash folder"),
+            (_, true) => name,
             _ => format!("Keep {name}"),
         };
         if !about.folder.is_empty() {
             label += &format!(" from {}", about.folder);
+        }
+        if gone.get() {
+            label += ", in the trash folder";
         }
         label += &format!(", {}", about.spec);
         if let Some(length) = about.length {
@@ -741,21 +763,13 @@ fn frame_menu(shared: Shared, group: GroupId, file: FileId, state: &GroupState) 
     }
     items.push(MenuItem::separator());
     items.push(MenuItem::new("Compare copies").on_select(move || store.go(Page::Compare(group))));
-    items.push(MenuItem::new(SHOW).on_select(move || {
+    items.push(MenuItem::new(format::SHOW).on_select(move || {
         if let Some(path) = untracked(|| store.path_of(file)) {
             store.reveal(path);
         }
     }));
     items
 }
-
-const SHOW: &str = if cfg!(windows) {
-    "Show in File Explorer"
-} else if cfg!(target_os = "macos") {
-    "Show in Finder"
-} else {
-    "Show in file manager"
-};
 
 /// What a frame says of its file.
 #[derive(Debug, Clone, Default, PartialEq)]

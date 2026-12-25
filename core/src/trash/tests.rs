@@ -15,6 +15,7 @@ mod crash;
 mod moves;
 mod random;
 mod rules;
+mod unlisted;
 #[cfg(windows)]
 mod windows;
 

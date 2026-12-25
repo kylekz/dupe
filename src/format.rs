@@ -13,6 +13,24 @@ pub const SYSTEM_TRASH: &str = if cfg!(windows) {
     "the system trash"
 };
 
+/// Where the system shows folders, in the middle of a sentence.
+pub const FILE_MANAGER: &str = if cfg!(windows) {
+    "File Explorer"
+} else if cfg!(target_os = "macos") {
+    "Finder"
+} else {
+    "your file manager"
+};
+
+/// What a button that shows a file or a folder there says.
+pub const SHOW: &str = if cfg!(windows) {
+    "Show in File Explorer"
+} else if cfg!(target_os = "macos") {
+    "Show in Finder"
+} else {
+    "Show in file manager"
+};
+
 /// `1 file`, `10 files`.
 pub fn plural(n: usize, word: &str) -> String {
     let s = if n == 1 { "" } else { "s" };
@@ -170,6 +188,16 @@ pub fn short(path: &Path) -> String {
         full
     } else {
         name(path)
+    }
+}
+
+/// A folder in the scanned one, `folder` being relative to `root`. The scanned
+/// folder itself goes by its name.
+pub fn inside(root: &Path, folder: &Path) -> String {
+    if folder.as_os_str().is_empty() {
+        name(root)
+    } else {
+        folder.display().to_string()
     }
 }
 

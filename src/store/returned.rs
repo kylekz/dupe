@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
 };
 
-use dupe_core::trash::{Batch, Renamed, Report, Trouble};
+use dupe_core::trash::{Batch, Renamed, Report};
 use nsh_core::prelude::*;
 
 use super::recycle::Sent;
@@ -62,7 +62,7 @@ impl Returned {
                 .map(|(trashed, trouble)| Stayed {
                     original: original(trashed).unwrap_or_else(|| trashed.clone()),
                     trashed: trashed.clone(),
-                    why: reason(trouble),
+                    why: trouble.to_string().into(),
                 })
                 .collect(),
             elsewhere: report.elsewhere,
@@ -86,19 +86,6 @@ impl Returned {
             stayed,
             ..Self::new(batch)
         })
-    }
-}
-
-/// Why a file did not come back, and what to do.
-fn reason(trouble: &Trouble) -> SharedString {
-    match trouble {
-        Trouble::InUse => "Another program has it open. Close it there, then restore it.".into(),
-        Trouble::Changed | Trouble::KeptMissing | Trouble::KeptChanged => {
-            "It is no longer in the trash folder.".into()
-        }
-        Trouble::NoPermission => "You don’t have permission to write to its old folder.".into(),
-        Trouble::DiskFull => "The drive it came from is full.".into(),
-        Trouble::Other(what) => what.clone().into(),
     }
 }
 
@@ -138,7 +125,7 @@ pub(super) fn summary(all: &[Returned]) -> Option<String> {
 mod tests {
     use std::path::Path;
 
-    use dupe_core::trash::{Entry, EntryState, TrashPlace};
+    use dupe_core::trash::{Entry, EntryState, TrashPlace, Trouble};
 
     use super::*;
 
@@ -169,6 +156,7 @@ mod tests {
                 from: "/p/b.jpg".into(),
                 to: "/p/b (restored).jpg".into(),
             }],
+            own_names: Vec::new(),
         };
         let returned = Returned::restored(&batch(), report);
         assert_eq!(returned.back, [Path::new("/p/a.jpg")]);
@@ -176,7 +164,7 @@ mod tests {
         assert_eq!(returned.stayed[0].original, Path::new("/p/c.jpg"));
         assert_eq!(
             summary(&[returned]).unwrap(),
-            "c.jpg stayed in the trash folder: Another program has it open. Close it there, then restore it. \
+            "c.jpg stayed in the trash folder: Another program has it open. Close it there and try again. \
              b.jpg came back as b (restored).jpg, because another file has its old name."
         );
     }

@@ -29,6 +29,7 @@ pub(super) fn run(folder: &Path, records: &[Record], index: usize, trashed: &[Pa
             .into_iter()
             .map(|name| (paths::key(&name.to), name))
             .collect(),
+        own_names: Vec::new(),
     };
     // Its drive may be away, or another one may have its letter. Making the
     // folder anew there would scatter the files.
@@ -59,6 +60,13 @@ pub(super) fn run(folder: &Path, records: &[Record], index: usize, trashed: &[Pa
             Err(trouble) => report.failed.push((path.clone(), trouble)),
         }
     }
+    let still_gone = keys(
+        (record.entries.iter())
+            .filter(|item| item.state != EntryState::Restored)
+            .map(|item| &item.kept),
+    );
+    back.give_back_names(&still_gone);
+    report.own_names = back.own_names;
     record.renames = back.kept.into_values().collect();
     // Whether a file is in the trash folder is read from the disk, so this may fail.
     let _ = record.write(folder);
@@ -70,6 +78,8 @@ struct Back<'a> {
     mover: Mover<'a>,
     /// The kept files that got a new name, by the key of it.
     kept: BTreeMap<String, KeptName>,
+    /// The ones that have their own name again.
+    own_names: Vec<Renamed>,
 }
 
 impl Back<'_> {
@@ -88,7 +98,9 @@ impl Back<'_> {
                 item.state = EntryState::Restored;
                 if made_way || to == original {
                     // Whatever kept file had this name has left it.
-                    self.kept.remove(&paths::key(&original));
+                    let left = self.kept.remove(&paths::key(&original));
+                    self.own_names
+                        .extend(left.filter(|_| made_way).map(own_name));
                 }
                 let elsewhere = to != original;
                 Ok(elsewhere.then_some(Renamed { from: original, to }))
@@ -119,6 +131,23 @@ impl Back<'_> {
         }
     }
 
+    /// Gives the kept files their own names back whose copies are all restored.
+    /// `still_gone` holds the ones with a copy that is not. A name that is taken
+    /// by now stays taken: the file is safe under the one it has.
+    fn give_back_names(&mut self, still_gone: &HashSet<String>) {
+        let mover = &mut self.mover;
+        let own_names = &mut self.own_names;
+        self.kept.retain(|_, name| {
+            let back = !still_gone.contains(&paths::key(&name.from))
+                && name.is_there()
+                && mover.rename(&name.to, &name.from).is_ok();
+            if back {
+                own_names.push(own_name(name.clone()));
+            }
+            !back
+        });
+    }
+
     /// Moves the file to `original`, or beside it when something has the name.
     fn carry(&mut self, trashed: &Path, original: &Path, name: &str) -> Result<PathBuf, Trouble> {
         let mut to = original.to_path_buf();
@@ -134,5 +163,13 @@ impl Back<'_> {
             }
         }
         Err(Stop::Taken.into())
+    }
+}
+
+/// From the name a clean-up gave a kept file to its own.
+fn own_name(name: KeptName) -> Renamed {
+    Renamed {
+        from: name.to,
+        to: name.from,
     }
 }

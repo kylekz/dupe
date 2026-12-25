@@ -195,6 +195,12 @@ fn rule_row(store: Store, rule: Rule, landing: Signal<Option<Landing>>) -> impl 
     let place = computed(move || store.setting(|s| s.rules.order.iter().position(|r| *r == rule)));
     let used = computed(move || place.get().is_some());
     let last = move || store.setting(|s| s.rules.order.last() == Some(&rule));
+    let step = move |by: isize| {
+        if let Some(at) = place.get_untracked() {
+            store.move_rule(rule, at.saturating_add_signed(by));
+            say_place(store, rule);
+        }
+    };
     let name = rule_name(rule);
     let target = move |lower: bool| {
         Some(match (untracked(|| used.get()), lower) {
@@ -247,12 +253,7 @@ fn rule_row(store: Store, rule: Rule, landing: Signal<Option<Landing>>) -> impl 
             .semibold()
         }));
     let words = if rule == Rule::PreferredFolder {
-        words.child(
-            view()
-                .mt(px(5.0))
-                .items_start()
-                .child(folders_popover(store)),
-        )
+        words.child(view().mt(px(5.0)).items_start().child(folders_popover()))
     } else {
         words
     };
@@ -292,7 +293,9 @@ fn rule_row(store: Store, rule: Rule, landing: Signal<Option<Landing>>) -> impl 
                 .flex_none()
                 .items_center()
                 .gap(px(2.0))
-                .child(when(used, move || movers(store, rule, place, last)))
+                .child(when(used, move || {
+                    movers(name, move || place.get() == Some(0), last, step).mr(px(6.0))
+                }))
                 .child(
                     switch()
                         .label(name)
@@ -302,64 +305,6 @@ fn rule_row(store: Store, rule: Rule, landing: Signal<Option<Landing>>) -> impl 
         )
         .child(mark(Landing::Before(rule)))
         .child(mark(Landing::After(rule)))
-}
-
-/// The up and down buttons of a rule in use.
-fn movers(
-    store: Store,
-    rule: Rule,
-    place: Memo<Option<usize>>,
-    last: impl Fn() -> bool + Copy + 'static,
-) -> impl IntoElement {
-    let (both, up, down) = (element_ref(), element_ref(), element_ref());
-    let first = move || place.get() == Some(0);
-    // At an end of the list the button pressed goes out. Someone on the
-    // keyboard is handed the other one.
-    let focused = stored(false);
-    both.on_focus_in(move || {
-        focused.replace(true);
-    });
-    both.on_focus_out(move || {
-        focused.replace(false);
-    });
-    let step = move |by: isize| {
-        let Some(at) = place.get_untracked() else {
-            return;
-        };
-        store.move_rule(rule, at.saturating_add_signed(by));
-        say_place(store, rule);
-        if focused.get() {
-            if untracked(first) {
-                down.focus();
-            } else if untracked(last) {
-                up.focus();
-            }
-        }
-    };
-    let name = rule_name(rule);
-    view()
-        .flex_row()
-        .element_ref(&both)
-        .gap(px(2.0))
-        .mr(px(6.0))
-        .child(
-            icon_button()
-                .icon(IconName::ChevronUp)
-                .label(format!("Move {name} up"))
-                .quiet(true)
-                .disabled(first)
-                .element_ref(&up)
-                .on_press(move || step(-1)),
-        )
-        .child(
-            icon_button()
-                .icon(IconName::ChevronDown)
-                .label(format!("Move {name} down"))
-                .quiet(true)
-                .disabled(last)
-                .element_ref(&down)
-                .on_press(move || step(1)),
-        )
 }
 
 fn tidy_row(store: Store) -> impl IntoElement {

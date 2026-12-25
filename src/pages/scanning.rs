@@ -14,7 +14,7 @@ use nsh_core::{
     time::Instant,
 };
 
-use super::{back_keys, start::drop_box};
+use super::{NO_FFMPEG, back_keys, start::drop_box};
 use crate::{
     format,
     store::{Page, Preview, STAGES, Store, store},
@@ -170,12 +170,14 @@ fn running(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoElement {
                                 .role(AccessibilityRole::Header)
                                 .accessibility_level(1),
                         )
-                        .child(
-                            text(move || calm.with(|c| c.1.clone()).unwrap_or_default())
-                                .type_subheading()
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(muted),
-                        ),
+                        .child(text_if_any(
+                            move || calm.with(|c| c.1.clone()).unwrap_or_default(),
+                            |left| {
+                                left.type_subheading()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(muted)
+                            },
+                        )),
                 )
                 .child(progress().label("Files read").value(move || match total() {
                     0 => None,
@@ -183,7 +185,7 @@ fn running(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoElement {
                 }))
                 .child(strip_of_pictures())
                 .child(
-                    text(move || calm.with(|c| c.0.clone()))
+                    text(move || or_blank(calm.with(|c| c.0.clone()).into()))
                         .text_color(muted)
                         .min_h(px(19.0))
                         .truncate()
@@ -570,7 +572,7 @@ pub(super) fn left_out_dialog(store: Store, skipped: Signal<Option<LeftOut>>) ->
                                 move || {
                                     text(move || match row.get() {
                                         Some(Row::File(path)) => path,
-                                        _ => SharedString::default(),
+                                        _ => " ".into(),
                                     })
                                     .type_small()
                                     .py(px(4.0))
@@ -603,7 +605,7 @@ fn reason_row(row: Memo<Option<Row>>) -> impl IntoElement {
             format!("{} couldn’t be opened", format::plural(n, "file")),
             "Another program may have them open, you may not have permission, or they are damaged or changed during the scan.",
         ),
-        _ => (String::new(), ""),
+        _ => (" ".to_owned(), " "),
     });
     view()
         .py(px(8.0))
@@ -650,7 +652,7 @@ fn nothing_says(report: &ScanReport, look: Look) -> (&'static str, Vec<String>) 
                 lines.push("Only identical files were looked for. A copy at another size or quality would not show up.".into());
             }
             if report.videos_need_ffmpeg {
-                lines.push("Re-saved videos were not compared, since that needs ffmpeg.".into());
+                lines.push(NO_FFMPEG.into());
             }
             "No duplicates found"
         }

@@ -389,3 +389,27 @@ fn owner(batches: &[Batch], entry: &Entry) -> String {
     assert!(owners.next().is_none(), "two clean-ups list one file");
     id
 }
+
+/// A program that starts just as dupe lets go of its lock holds it for a
+/// moment longer: ffmpeg does, for a video's preview. What a crash left must
+/// be cleared up all the same. Windows gives a new program no such handles.
+#[test]
+#[cfg(unix)]
+fn a_program_that_starts_meanwhile_does_not_look_like_another_window() {
+    let done = std::sync::atomic::AtomicBool::new(false);
+    thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let program = std::env::current_exe().unwrap();
+                    let mut program = std::process::Command::new(program);
+                    let _ = program.args(["--list", "nothing"]).output();
+                }
+            });
+        }
+        let games =
+            std::panic::catch_unwind(|| (1..=20).map(|seed| play(seed, 8).0).sum::<usize>());
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(games.unwrap() > 100);
+    });
+}

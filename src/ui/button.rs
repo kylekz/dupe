@@ -1,7 +1,7 @@
 use nsh_base as base;
 use nsh_core::prelude::*;
 
-use super::{icon::*, tokens::*};
+use super::{icon::*, press::OnePress, tokens::*};
 
 /// What a button is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, PropEnum)]
@@ -11,8 +11,6 @@ pub enum ButtonVariant {
     /// Every other action.
     #[default]
     Outline,
-    /// An action with no surface until the pointer is on it.
-    Ghost,
     /// An action on a black strip.
     Strip,
     /// A quiet, underlined action on a black strip.
@@ -51,8 +49,6 @@ pub struct ButtonProps {
     /// Its action is running: it takes no presses and a screen reader says it is busy.
     #[prop(default)]
     pub busy: Prop<bool>,
-    /// For a button that opens a popover: whether it is open.
-    pub expanded: Prop<Option<bool>>,
     /// What a screen reader says when the label alone is not enough ("Restore a.jpg").
     pub accessibility_label: Prop<Option<SharedString>>,
     /// Keys that do the same (`"mod+n"`), shown as a hint under the pointer:
@@ -81,12 +77,18 @@ pub fn Button(props: ButtonProps, cx: Scope<ButtonEvent>) -> impl IntoElement {
     };
     // A header's back button sits closer to its icon's edge.
     let with_icon = props.icon.get_untracked().is_some();
+    let one = OnePress::new();
+    let name = move || (props.accessibility_label.get()).unwrap_or_else(|| props.label.get());
     base::button()
         .disabled(move || props.disabled.get() || props.busy.get())
         .busy(props.busy)
-        .expanded(props.expanded)
         .accessibility_label(props.accessibility_label)
-        .on_press(move || cx.emit(ButtonEvent::Press))
+        .on_mouse_up(move |e: &MouseEvent| one.released(e))
+        .on_press(move || {
+            if one.takes(untracked(name)) {
+                cx.emit(ButtonEvent::Press);
+            }
+        })
         .flex_row()
         .flex_none()
         .items_center()
@@ -146,11 +148,6 @@ fn surface(b: base::ButtonElement, variant: ButtonVariant) -> base::ButtonElemen
             .hover(|s| s.bg(raise_hover))
             .active(|s| s.bg(raise_press))
             .disabled_style(|s| s.bg(raise)),
-        ButtonVariant::Ghost => b
-            .text_color(ink)
-            .hover(|s| s.bg(wash))
-            .active(|s| s.bg(wash_press))
-            .disabled_style(move |s| s.bg(clear)),
         ButtonVariant::Strip => b
             .bg(strip_raise)
             .text_color(on_strip)
@@ -189,10 +186,16 @@ pub enum IconButtonEvent {
 /// A small button that is only an icon, 26 by 28.
 #[component]
 pub fn IconButton(props: IconButtonProps, cx: Scope<IconButtonEvent>) -> impl IntoElement {
+    let one = OnePress::new();
     let button = base::button()
         .disabled(props.disabled)
         .accessibility_label(move || Some(props.label.get()))
-        .on_press(move || cx.emit(IconButtonEvent::Press))
+        .on_mouse_up(move |e: &MouseEvent| one.released(e))
+        .on_press(move || {
+            if one.takes(props.label.get_untracked()) {
+                cx.emit(IconButtonEvent::Press);
+            }
+        })
         .flex_none()
         .items_center()
         .justify_center()

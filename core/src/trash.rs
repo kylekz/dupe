@@ -12,11 +12,11 @@
 //! [`record`] is what dupe writes down.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fmt, fs, io,
     path::{Path, PathBuf},
     thread,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
@@ -37,7 +37,7 @@ mod sys;
 mod tests;
 
 use crate::Format;
-pub(crate) use disk::{read_whole, set_aside, write_whole};
+pub(crate) use disk::{is_held, read_whole, set_aside, write_whole};
 pub use place::{NameProblem, PlaceProblem, TrashPlace, check_name, check_place, destination};
 use record::Record;
 
@@ -143,6 +143,42 @@ pub struct Report {
     pub failed: Vec<(PathBuf, Trouble)>,
     /// Restored files whose old name was taken: from the old path to where they are now.
     pub elsewhere: Vec<Renamed>,
+    /// Kept files that have the name back they had before the clean-up: from the
+    /// name it gave them to their own.
+    pub own_names: Vec<Renamed>,
+}
+
+impl Report {
+    /// Adds what another part of the same work did.
+    pub fn append(&mut self, part: Self) {
+        let Self {
+            done,
+            failed,
+            elsewhere,
+            own_names,
+        } = part;
+        self.done.extend(done);
+        self.failed.extend(failed);
+        self.elsewhere.extend(elsewhere);
+        self.own_names.extend(own_names);
+    }
+}
+
+/// What [`Journal::batches`] leaves out without being asked, for the user to know.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Unlisted {
+    /// Records that cannot be read: damaged, or written by a newer dupe. The
+    /// files they tell of are still where they were moved.
+    pub unreadable: Vec<PathBuf>,
+    /// Files in the trash folder of a place that is not there now.
+    pub away: Vec<Away>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Away {
+    /// The scanned folder, or the trash folder when that is another one.
+    pub folder: PathBuf,
+    pub files: usize,
 }
 
 /// The record of every clean-up: one JSON file each, in a folder of dupe's own,
@@ -165,11 +201,18 @@ impl Journal {
     pub fn open(dir: impl Into<PathBuf>) -> io::Result<Self> {
         let journal = Self { dir: dir.into() };
         fs::create_dir_all(&journal.dir)?;
-        // Without the lock another window is at work, and nothing was cut short.
-        if let Ok(Some(lock)) = journal.try_lock()
-            && lock.alone
-        {
-            journal.settle();
+        // A program that dupe starts, as ffmpeg, can hold a lock for a moment
+        // after dupe let go of it. Without the lock for longer than that,
+        // another window is at work, and nothing was cut short.
+        for _ in 0..20 {
+            match journal.try_lock() {
+                Ok(None) => thread::sleep(Duration::from_millis(5)),
+                Ok(Some(lock)) if lock.alone => {
+                    journal.settle();
+                    break;
+                }
+                _ => break,
+            }
         }
         Ok(journal)
     }
@@ -213,9 +256,46 @@ impl Journal {
             .collect()
     }
 
+    /// The records that cannot be read, and the clean-ups whose folder is not
+    /// there now, as when its drive is unplugged or someone moved it.
+    pub fn unlisted(&self) -> Unlisted {
+        let (records, unreadable) = record::load_each(&self.dir);
+        let mut away: Vec<Away> = Vec::new();
+        for record in &records {
+            let files = record.entries.iter().filter(|item| item.may_be_in_trash());
+            let files = files.count();
+            let Some(folder) = record.missing_folder().filter(|_| files > 0) else {
+                continue;
+            };
+            match (away.iter_mut()).find(|away| paths::same(&away.folder, folder)) {
+                Some(away) => away.files += files,
+                None => away.push(Away {
+                    folder: folder.to_path_buf(),
+                    files,
+                }),
+            }
+        }
+        Unlisted { unreadable, away }
+    }
+
+    /// The files in trash folders of which no other copy is known to be left:
+    /// the one kept instead is gone, and so is the one that was kept when that
+    /// one went, and so on.
+    pub fn last_copies(&self) -> Vec<PathBuf> {
+        let records = record::load_all(&self.dir);
+        let copies = record::Copies::of(&records);
+        let in_trash = record::in_trash(&records);
+        let entries = in_trash.into_iter().flatten();
+        entries
+            .filter(|entry| !copies.is_there(&entry.kept))
+            .map(|entry| entry.trashed)
+            .collect()
+    }
+
     /// Puts files (`trashed` paths of the batch) back where they came from. When a
-    /// kept file took the old name, it gets its own name back first. When something
-    /// else has it, the file comes back beside it with a ` (restored)` mark, and
+    /// kept file took the old name, it gets its own name back first; it also does
+    /// once every copy it was kept instead of is back, so that undoing a clean-up
+    /// leaves the folder as it was. When something else has the old name, the file comes back beside it with a ` (restored)` mark, and
     /// [`Report::elsewhere`] says so. When the scanned folder itself is not
     /// there, as when its drive is away, everything stays in the trash folder.
     pub fn restore(&self, batch: &str, trashed: &[PathBuf]) -> io::Result<Report> {
@@ -233,8 +313,12 @@ impl Journal {
     /// stay on record, so one that comes back from the bin can still be restored.
     pub fn forget(&self, batch: &str, trashed: &[PathBuf]) -> io::Result<()> {
         let _lock = self.lock()?;
-        let records = record::load_all(&self.dir);
-        find(&records, batch)?;
+        let mut records = record::load_all(&self.dir);
+        let index = find(&records, batch)?;
+        let sent = keys(trashed);
+        if records[index].mark_sent(&sent) {
+            records[index].write(&self.dir)?;
+        }
         let made = record::made(&records);
         for path in trashed {
             disk::remove_empty_folders(path, &made);
@@ -286,6 +370,21 @@ impl Journal {
         )
     }
 
+    /// The folder with photos of the person's own that scans of `root` leave
+    /// out while duplicates go to `place`, if there is one. For a trash folder
+    /// next to each file it looks through the folders of `root`, for a moment.
+    pub fn hidden_photos(&self, root: &Path, place: &TrashPlace) -> Option<PathBuf> {
+        let folders = match place {
+            TrashPlace::InScanned { name } => vec![root.join(name)],
+            TrashPlace::NextToFile { name } => named(root, name, Instant::now() + LOOK),
+            TrashPlace::Folder { path } if paths::holds(root, path) => vec![path.clone()],
+            TrashPlace::Folder { .. } => return None,
+        };
+        folders
+            .into_iter()
+            .find(|folder| self.has_own_photos(folder))
+    }
+
     fn try_lock(&self) -> io::Result<Option<Lock>> {
         let file = fs::OpenOptions::new()
             .create(true)
@@ -310,11 +409,11 @@ impl Journal {
             if let Some(lock) = self.try_lock()? {
                 return Ok(lock);
             }
-            thread::sleep(Duration::from_millis(if cfg!(test) { 1 } else { 100 }));
+            thread::sleep(Duration::from_millis(if cfg!(test) { 10 } else { 100 }));
         }
         Err(io::Error::new(
             io::ErrorKind::WouldBlock,
-            "dupe is already moving files in another window. Wait until it is done, then try again.",
+            "Dupe is already moving files in another window. Wait until it is done, then try again.",
         ))
     }
 
@@ -370,7 +469,7 @@ fn find(records: &[Record], batch: &str) -> io::Result<usize> {
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                "dupe has no record of this clean-up any more. Its files are still in the trash folder.",
+                "Dupe has no record of these files any more. They are still in the trash folder.",
             )
         })
 }
@@ -401,6 +500,31 @@ fn has_others(folder: &Path, ours: &HashSet<String>) -> bool {
         }
     }
     false
+}
+
+/// How long [`named`] looks at most.
+const LOOK: Duration = Duration::from_secs(3);
+
+/// The folders called `name` in `root` and the folders inside it, as far as
+/// they are found before `end`.
+fn named(root: &Path, name: &str, end: Instant) -> Vec<PathBuf> {
+    let name = paths::fold(name.as_ref());
+    let mut found = Vec::new();
+    let mut folders = VecDeque::from([root.to_path_buf()]);
+    while let Some(folder) = folders.pop_front().filter(|_| Instant::now() < end) {
+        let entries = fs::read_dir(sys::real(&folder)).into_iter().flatten();
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let path = folder.join(entry.file_name());
+                if paths::fold(&entry.file_name()) == name {
+                    found.push(path);
+                } else {
+                    folders.push_back(path);
+                }
+            }
+        }
+    }
+    found
 }
 
 fn keys<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> HashSet<String> {

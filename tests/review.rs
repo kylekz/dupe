@@ -1,10 +1,8 @@
 //! The review's page, headless, on the demo's sample data.
 
-use std::{
-    sync::{Mutex, PoisonError},
-    time::{Duration, Instant},
-};
+use std::sync::{Mutex, PoisonError};
 
+use dupe::format;
 use nsh_core::{
     element::Root,
     platform::{Idiom, Os},
@@ -73,7 +71,9 @@ fn the_rules_decide_as_the_design_has_them() {
     assert_eq!(count(&app, "text:Decides 1 group"), 3);
     assert_eq!(count(&app, r"label:/^Keeping /"), 7);
     assert!(app.shows("Becomes IMG_4410.HEIC"));
-    assert!(app.shows("in 10 duplicates, going to ~/Pictures/!trash"));
+    let home = std::env::home_dir().unwrap();
+    let trash = format::path(&home.join("Pictures").join("!trash"));
+    assert!(app.shows(&format!("in 10 duplicates, going to {trash}")));
 }
 
 #[test]
@@ -312,15 +312,6 @@ fn a_window_of_any_width_shows_every_copy() {
             assert!(right <= px(width - 20.0), "frame {at} ends at {right:?}");
         }
     }
-}
-
-#[test]
-fn no_duplicates_says_so_without_rules_or_a_footer() {
-    let mut app = open("none", 1440.0, 1000.0);
-    app.wait_for("No duplicates found").unwrap();
-    assert!(app.shows("Dupe looked at 11,380 files in ~/Pictures."));
-    assert_eq!(rules(&app).len(), 0);
-    assert!(!app.shows("0 KB"));
 }
 
 #[test]

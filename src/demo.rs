@@ -342,8 +342,8 @@ fn report() -> ScanReport {
     }
 }
 
-/// `DUPE_DEMO=crowd`: a comparison of thirty copies with long names, and one
-/// of similar shots after it.
+/// `DUPE_DEMO=crowd`: a comparison of thirty copies with long names, one of
+/// similar shots, and one of pictures dupe cannot show.
 fn crowd() -> ScanReport {
     let sample = report();
     let mut crowd = ScanReport {
@@ -375,6 +375,20 @@ fn crowd() -> ScanReport {
     crowd.groups.push(Group {
         level: MatchLevel::Similar,
         files: vec![30, 31],
+    });
+    for (name, format) in [
+        ("P1000123.RW2", Format::Raw),
+        ("P1000123.JPG", Format::Jpeg),
+    ] {
+        let mut file = sample.files[3].clone();
+        file.rel = Path::new("Hikes").join(name);
+        file.path = crowd.root.join(&file.rel);
+        file.format = format;
+        crowd.files.push(file);
+    }
+    crowd.groups.push(Group {
+        level: MatchLevel::Resaved,
+        files: vec![32, 33],
     });
     crowd
 }
@@ -611,6 +625,7 @@ fn score(rule: Rule, file: &MediaFile, rules: &RuleSet) -> i64 {
     match rule {
         Rule::Resolution => file.info.pixels().unwrap_or(0) as i64,
         Rule::Format => match file.format {
+            Format::Raw => 5,
             Format::Heic => 4,
             Format::Png => 3,
             Format::Jpeg => 2,

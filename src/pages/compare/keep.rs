@@ -191,7 +191,7 @@ fn read(
 fn footnote(shown: Shown, copies: usize) -> SharedString {
     let settled = shown.state.with(|s| s.as_ref().is_some_and(|s| s.settled));
     if settled {
-        return "The other copies are in the trash folder. Restore them there to choose again."
+        return "Copies from here are in the trash folder. Restore them there to choose again."
             .into();
     }
     let numbers = if copies == 2 {

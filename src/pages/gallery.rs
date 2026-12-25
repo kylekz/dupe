@@ -210,8 +210,8 @@ fn choices() -> impl IntoElement {
                             .checked(move || chosen.get() == at)
                             .on_select(move || chosen.set(at))
                             .flex_1()
-                            .child(sample("Exports/dunes_final.png").w(px(138.0)).h(px(92.0)))
-                            .child(sample("Exports/dunes_final.png").w(px(78.0)).h(px(52.0)))
+                            .child(sample_picture(138.0, Framing::WHOLE))
+                            .child(sample_picture(78.0, Framing::WHOLE))
                     })
                     .collect::<Vec<_>>(),
             ),

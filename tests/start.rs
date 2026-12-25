@@ -56,7 +56,7 @@ fn a_folder_that_is_not_there_is_explained_until_it_is() {
     let mut app = start();
     choose(&mut app, &folder);
     app.wait_for("text:/^This folder isn’t there/").unwrap();
-    app.wait_for("Choose a folder that can be read first.")
+    app.wait_for("First choose a folder that can be read.")
         .unwrap();
     assert_eq!(app.screen().enabled(SCAN), Ok(false));
     // The key does no more than the button.
@@ -66,7 +66,7 @@ fn a_folder_that_is_not_there_is_explained_until_it_is() {
     // Its drive is plugged in.
     std::fs::create_dir(&folder).unwrap();
     wait_until_ready(&mut app);
-    assert!(!app.shows("Choose a folder that can be read first."));
+    assert!(!app.shows("First choose a folder that can be read."));
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn a_scan_needs_something_to_look_for() {
     assert_eq!(app.screen().enabled(SCAN), Ok(true));
     app.press("role:checkbox[Videos]").unwrap();
     wait_until_blocked(&mut app);
-    app.wait_for("Choose photos, videos or both first.")
+    app.wait_for("First choose photos, videos or both.")
         .unwrap();
     app.press("role:checkbox[Videos]").unwrap();
     wait_until_ready(&mut app);
@@ -201,7 +201,7 @@ fn a_scan_that_finds_nothing_says_so_and_offers_another_folder() {
     // Escape leaves the page as well.
     app.press(SCAN).unwrap();
     app.wait_for_within("No duplicates found", SOON).unwrap();
-    app.back().unwrap();
+    app.press_key("escape").unwrap();
     wait_until_ready(&mut app);
 }
 

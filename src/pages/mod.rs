@@ -39,6 +39,22 @@ fn back_button(store: Store, label: impl IntoReactive<SharedString>) -> impl Int
         })
 }
 
+/// Escape and Alt+Left go back while `free` holds: nothing is open over the
+/// page that Escape should close first. nsh's own going back (`on_back_press`)
+/// only hears the keys of its main surface, and ours is a window of the app's own.
+fn back_keys(store: Store, free: impl Fn() -> bool + 'static) {
+    let free = computed(free);
+    effect(move || {
+        if free.get() {
+            for keys in ["escape", "alt+left"] {
+                on_key(keys, move |_| {
+                    store.go_back();
+                });
+            }
+        }
+    });
+}
+
 /// Pushes what follows it to the end of a header.
 fn spacer() -> View {
     view().flex_1()

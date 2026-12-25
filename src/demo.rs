@@ -674,7 +674,8 @@ impl Engine for DemoEngine {
                 if step >= 5 {
                     s.total = end.total;
                     s.done = end.total * step / steps;
-                    s.current = end.recent.get(step % 4).cloned();
+                    let current = end.recent.get(step % 4);
+                    s.current = current.and_then(|p| Some(p.strip_prefix(root()).ok()?.into()));
                     s.recent = end.recent[..(step / 5).min(4)].to_vec();
                     s.groups = end.groups[..(step / 8).min(5)].to_vec();
                 }

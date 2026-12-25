@@ -44,7 +44,7 @@ const CELL: usize = 4;
 /// The small ones find a word or an eye, the large ones a face made smoother.
 const BLOCKS: [(usize, f32, f32); 5] = [
     (1, 4.2, 5.4),
-    (2, 3.0, 4.2),
+    (2, 3.2, 4.2),
     (4, 2.6, 3.6),
     (8, 2.6, 3.1),
     (16, 2.5, 3.0),

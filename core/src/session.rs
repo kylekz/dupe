@@ -131,7 +131,7 @@ pub enum ScanError {
 ///
 /// 1. Files with the same bytes are one *set*, and are only looked at once from then on.
 /// 2. [`MatchLevel::Resaved`]: sets that look the same are gathered around the best of
-///    them (most pixels, then most bytes), and each must match that one in detail. A
+///    them (most pixels, then clearly more bytes), and each must match it in detail. A
 ///    chain of near matches (one frame of a slow time-lapse to the next) therefore never
 ///    grows into a group. When the others then turn out to be of two known
 ///    and different times, the best one could be a copy of either, and is left alone.

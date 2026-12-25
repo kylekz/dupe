@@ -728,6 +728,12 @@ impl Engine for DemoEngine {
     }
 
     fn preview(&self, path: &Path, max_side: u32) -> Option<PathBuf> {
+        let has_left = lock(&self.batches).iter().any(|b| {
+            b.renamed.iter().any(|r| r.from == path) || b.entries.iter().any(|e| e.original == path)
+        });
+        if has_left {
+            return None;
+        }
         let name = path.file_name()?.to_str()?;
         let (_, picture) = PICTURES.iter().find(|(start, _)| name.starts_with(start))?;
         let picture = match (*picture, max_side) {

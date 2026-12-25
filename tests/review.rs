@@ -204,6 +204,20 @@ fn moved_files_leave_their_place_and_come_back() {
 }
 
 #[test]
+fn a_renamed_file_first_seen_after_the_move_has_its_picture() {
+    let mut app = open("review", 960.0, 200.0);
+    app.wait_for("Move 10 files").unwrap();
+    assert_eq!(count(&app, "text:/^tokyo-night/"), 0);
+    app.press("Move 10 files").unwrap();
+    app.wait_for("Open trash folder").unwrap();
+    app.set_viewport(size(px(1440.0), px(1000.0))).unwrap();
+    app.wait_for(r"label:/^Keeping tokyo-night.jpg from Downloads/")
+        .unwrap();
+    app.settle().unwrap();
+    assert!(!app.shows("JPEG"), "a stand-in for a picture that is there");
+}
+
+#[test]
 fn a_file_that_did_not_move_says_so_and_can_be_found_and_tried_again() {
     let mut app = open("stuck", 1440.0, 1000.0);
     app.wait_for("Not moved. Another program has it open. Close it there and try again.")

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by the other scripts: a Wine set up to run dupe and its tests.
 #
 # wine_setup <wine> <wineserver> picks a prefix for that version of Wine, makes
@@ -28,7 +29,7 @@ wine_setup() {
     # container has no login session to make.
     runtime=/run/user/$(id -u)
     if [ ! -d "$runtime" ]; then
-        mkdir -p -m 700 "$runtime" 2>/dev/null || true
+        mkdir -m 700 "$runtime" 2>/dev/null || true
     fi
 
     mkdir -p "$(dirname "$WINEPREFIX")"
@@ -41,6 +42,10 @@ wine_setup() {
         # lock out of their hands.
         timeout 180 "$wine" wineboot -i >"$WINEPREFIX/setup.log" 2>&1 9>&- || true
         "$wineserver" -k 2>/dev/null 9>&- || true
+        # A crash prints where it happened and ends, where a dialog would wait
+        # for a click.
+        timeout 60 "$wine" reg add 'HKCU\Software\Wine\WineDbg' /v ShowCrashDialog \
+            /t REG_DWORD /d 0 /f >>"$WINEPREFIX/setup.log" 2>&1 9>&- || true
         if [ "$(timeout 60 "$wine" cmd /c 'echo ready' 2>/dev/null 9>&- | tr -d '\r\n ')" = ready ]; then
             touch "$WINEPREFIX/.dupe-ready"
         fi

@@ -106,14 +106,25 @@ settle() {
     return 1
 }
 
+crashed() { grep -q 'starting debugger' "$work/log"; }
+
 result=0
 if ! settle; then
     result=1
-    say "The app did not draw, or never stopped changing."
+    crashed || say "The app did not draw, or never stopped changing."
 elif [ $# -gt 0 ]; then
     "$@" 8>&- || result=1
     sleep 1
     settle || true
+fi
+if crashed; then
+    result=1
+    # Wine's debugger takes a while to read a program this large.
+    for _ in $(seq 60); do
+        kill -0 "$app" 2>/dev/null || break
+        sleep 1
+    done
+    say "The app crashed. If it runs on Linux, suspect Wine first."
 fi
 [ -f "$work/shot.png" ] && cp "$work/shot.png" "$picture" && say "Picture: $picture"
 grep -v libEGL "$work/log"

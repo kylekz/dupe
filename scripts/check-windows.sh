@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Builds dupe for Windows on Linux and runs the engine's tests under Wine.
 #
-#   scripts/check-windows.sh [--core] [--lint] [--probe] [test arguments]
+#   scripts/check-windows.sh [--core] [--app-tests] [--lint] [--probe] [test arguments]
 #
-#   --core    leave the app out: much quicker, for work on core/ alone
-#   --lint    also run clippy on the code only Windows compiles
-#   --probe   also list where this Wine differs from Windows
+#   --core        leave the app out: much quicker, for work on core/ alone
+#   --app-tests   also run the app's own tests, which take long to build
+#   --lint        also run clippy on the code only Windows compiles
+#   --probe       also list where this Wine differs from Windows
 #
 # Test arguments go to `cargo test`, such as a test's name. Everything is built
 # in target/windows, apart from the Linux build. WINE names another Wine to use.
@@ -15,10 +16,11 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=scripts/wine-env.sh
 . "$root/scripts/wine-env.sh"
 
-app=1 lint=0 probe=0
+app=1 app_tests=0 lint=0 probe=0
 while [ $# -gt 0 ]; do
     case $1 in
     --core) app=0 ;;
+    --app-tests) app_tests=1 ;;
     --lint) lint=1 ;;
     --probe) probe=1 ;;
     -h | --help)
@@ -74,11 +76,16 @@ if [ $lint = 1 ]; then
         cargo clippy "${lint_what[@]}" --all-targets "${for_windows[@]}" -- -D warnings
 fi
 # Built on their own first, so that the time limit is for the tests alone.
-if step "Build the engine's tests for Windows" \
-    cargo test -p dupe-core "${for_windows[@]}" --no-run; then
-    step "Run the engine's tests under Wine" \
-        timeout 900 cargo test -p dupe-core "${for_windows[@]}" "$@"
-fi
+run_tests() {
+    local package=$1 whose=$2
+    shift 2
+    step "Build the $whose tests for Windows" \
+        cargo test -p "$package" "${for_windows[@]}" --no-run &&
+        step "Run the $whose tests under Wine" \
+            timeout 900 cargo test -p "$package" "${for_windows[@]}" "$@"
+}
+run_tests dupe-core "engine's" "$@"
+[ $app_tests = 1 ] && run_tests dupe "app's" "$@"
 if [ $probe = 1 ]; then
     printf '\n==> Where this Wine differs from Windows\n'
     cargo run --quiet --manifest-path scripts/windows-probe/Cargo.toml "${for_windows[@]}" \

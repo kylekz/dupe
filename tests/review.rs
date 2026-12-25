@@ -106,7 +106,7 @@ fn a_rule_moves_by_dragging_it_and_leaves_the_order_when_dropped_below() {
     assert_eq!(rules(&app)[..2], ["Higher resolution", "Larger file"]);
     drag(&mut app, "Higher resolution", 430.0);
     assert_eq!(rules(&app)[0], "Larger file");
-    assert!(!app.shows("Move Higher resolution up"));
+    assert_eq!(count(&app, "Move Higher resolution up"), 0);
     assert_eq!(count(&app, r"label:/^Move .* up$/"), 4);
 }
 
@@ -118,7 +118,7 @@ fn a_switch_takes_a_rule_out_of_use_and_back_in_at_the_end() {
     assert_eq!(rules(&app)[4], "Higher resolution");
     app.press("role:switch[Higher resolution]").unwrap();
     assert_eq!(rules(&app)[4], "Higher resolution");
-    assert!(app.shows("Move Higher resolution up"));
+    assert_eq!(count(&app, "Move Higher resolution up"), 1);
     for rule in [
         "Original metadata",
         "Better format",
@@ -234,10 +234,13 @@ fn preferred_folders_are_chosen_and_ranked() {
         .unwrap();
 }
 
-/// Whether the keyboard's focus shows on `selector`.
+/// Whether the keyboard's focus is on `selector`.
 fn is_focused(app: &Headless, selector: &str) -> bool {
-    let style = app.screen().view_style(selector).unwrap();
-    style.is_some_and(|s| s.outline.width.0 > 0.0)
+    // The screen has no accessor for it, but says it when printed.
+    let id = app.screen().id(selector).unwrap();
+    let screen = format!("{:?}", app.screen());
+    screen.contains(&format!("focused: Some({id:?})"))
+        || screen.contains(&format!("key_focus: Some({id:?})"))
 }
 
 /// Presses `key` until the focus is on `selector`.
@@ -327,14 +330,33 @@ fn thousands_of_groups_are_a_screenful_at_a_time() {
     let frames = r"label:/^(Keep|Keeping) /";
     let made = count(&app, frames);
     assert!(made < 80, "{made} frames of 12,600");
-    assert!(app.shows("3 similar shots, not copies"));
-    let before = app.work_counts().unwrap();
-    let since = Instant::now();
-    app.press("role:switch[Higher resolution]").unwrap();
-    app.wait_for(r"label:/^Keeping IMG_4410-0000/").unwrap();
-    eprintln!(
-        "a rule: {:?}, {before:?} {:?}",
-        since.elapsed(),
-        app.work_counts()
-    );
+    app.wheel(
+        "Compare the copies of IMG_4410-0000 (1).HEIC",
+        point(px(0.0), px(200_000.0)),
+    )
+    .unwrap();
+    app.wait_for(r"label:/^Keep(ing)? DSC_0192-\d+ \(1\).jpg/ >> nth=0")
+        .unwrap();
+    let made = count(&app, frames);
+    assert!(made < 80, "{made} frames after scrolling");
+    assert_eq!(count(&app, r"label:/IMG_4410-0000/"), 0);
+    // A rule reaches the strips on screen, and only those are made again.
+    app.press("role:switch[Clean filename]").unwrap();
+    app.wait_for(r"text:/^Decides 1,111 groups$/").unwrap();
+    assert!(count(&app, frames) < 80);
+}
+
+#[test]
+fn similar_shots_say_why_the_rules_do_not_decide() {
+    let mut app = open("thousands", 1440.0, 1000.0);
+    app.press("role:button[Needs your pick 1,177]").unwrap();
+    app.wait_for("text:/3 similar shots, not copies$/ >> nth=0")
+        .unwrap();
+    app.press(r"label:/^Keep IMG_4410-0008.jpg/").unwrap();
+    app.wait_for("Undo your pick for IMG_4410-0008 (1).HEIC")
+        .unwrap();
+    assert_eq!(count(&app, r"text:/Your pick. Similar shots, 3 files$/"), 1);
+    app.press("Undo your pick for IMG_4410-0008 (1).HEIC")
+        .unwrap();
+    app.wait_for("role:button[Needs your pick 1,177]").unwrap();
 }

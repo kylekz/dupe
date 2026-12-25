@@ -14,6 +14,7 @@ nsh-core = "0.11.0"
 nsh-base = "0.11.0"
 env_logger = "0.11"
 log = "0.4"
+dirs = "6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { version = "0.11.0", default-features = false, features = ["svg", "net"] }
@@ -23,10 +24,12 @@ nsh-platform-macos = { version = "0.11.0", default-features = false, features = 
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { version = "0.11.0", default-features = false, features = ["svg", "net"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 nsh-engine = "0.11.0"
 nsh-testing = "0.11.0"
+tempfile = "3"
 
 # Decoding pictures without optimising takes minutes in the tests.
 [profile.dev.package."*"]

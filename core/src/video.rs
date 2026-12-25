@@ -202,19 +202,27 @@ impl Ffmpeg {
             .collect())
     }
 
-    /// The length ffmpeg reports, for containers dupe does not read itself.
+    /// The length of a video whose headers do not tell it: as ffmpeg reads it from the
+    /// container, or else from its last packet.
     pub(crate) fn duration_ms(&self, path: &Path, cancel: &Cancel) -> Option<u64> {
-        // Without an output ffmpeg prints what it found and fails.
-        let mut args = arguments(None, path, &[]);
-        args.pop();
-        let out = self.run(args, LIMIT, cancel).ok()?;
+        let copy = ["-map", "0:V:0", "-c", "copy", "-progress", "pipe:1", "-f"];
+        let output = [&copy[..], &["null"]].concat();
+        // Stops at once when the container knew it.
+        let out = self.run(arguments(None, path, &[]), LIMIT, cancel).ok()?;
         let text = String::from_utf8_lossy(&out.stderr).into_owned();
-        let (_, rest) = text.split_once("Duration: ")?;
-        let mut parts = rest.split([',', '\n']).next()?.trim().split(':');
-        let hours: f64 = parts.next()?.parse().ok()?;
-        let minutes: f64 = parts.next()?.parse().ok()?;
-        let seconds: f64 = parts.next()?.parse().ok()?;
-        let ms = (hours * 3600.0 + minutes * 60.0 + seconds) * 1000.0;
+        let told = text.split_once("Duration: ").and_then(|(_, rest)| {
+            let mut parts = rest.split([',', '\n']).next()?.trim().split(':');
+            let mut next = || parts.next()?.parse::<f64>().ok();
+            Some(((next()? * 60.0 + next()?) * 60.0 + next()?) * 1000.0)
+        });
+        let ms = told.filter(|&ms| ms > 0.0).or_else(|| {
+            let out = self
+                .run(arguments(None, path, &output), LIMIT, cancel)
+                .ok()?;
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let last = text.lines().filter_map(|l| l.strip_prefix("out_time_us="));
+            Some(last.last()?.trim().parse::<f64>().ok()? / 1000.0)
+        })?;
         (ms > 0.0).then_some(ms.round() as u64)
     }
 
@@ -359,8 +367,10 @@ fn arguments(at: Option<f64>, path: &Path, output: &[&str]) -> Vec<OsString> {
     let mut input = OsString::from("file:");
     input.push(path);
     args.extend(["-i".into(), input]);
-    args.extend(output.iter().map(Into::into));
-    args.push("pipe:1".into());
+    if !output.is_empty() {
+        args.extend(output.iter().map(Into::into));
+        args.push("pipe:1".into());
+    }
     args
 }
 
@@ -468,6 +478,42 @@ mod tests {
             .expect("it runs to its end");
         assert_eq!((out.stdout.len(), out.stderr.len()), (300_000, 300_000));
         assert!(out.ok);
+    }
+
+    /// Files that do not say how long they are, as streams and some cameras leave them.
+    #[test]
+    fn ffmpeg_tells_the_length_that_headers_do_not() {
+        let Some(ffmpeg) = Ffmpeg::find() else {
+            eprintln!("not checked: ffmpeg is not installed");
+            return;
+        };
+        let folder = tempfile::tempdir().expect("a temporary folder can be made");
+        for (name, options) in [
+            (
+                "fragments.mp4",
+                "-c:v mpeg4 -g 5 -movflags frag_keyframe+empty_moov+default_base_moof",
+            ),
+            ("live.webm", "-c:v libvpx -deadline realtime -live 1"),
+            ("disc.mpg", "-c:v mpeg2video"),
+        ] {
+            let path = folder.path().join(name);
+            let made = std::process::Command::new(&ffmpeg.ffmpeg)
+                .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i"])
+                .arg("testsrc=size=320x180:rate=25:duration=3")
+                .args(options.split(' '))
+                .arg(&path)
+                .status()
+                .expect("ffmpeg runs");
+            assert!(made.success(), "ffmpeg could not make {name}");
+            let ms = ffmpeg.duration_ms(&path, &Cancel::default());
+            assert!(
+                ms.is_some_and(|ms| ms.abs_diff(3000) <= 60),
+                "{name}: {ms:?}"
+            );
+        }
+        let nothing = folder.path().join("nothing.mp4");
+        std::fs::write(&nothing, b"not a video").expect("the test can write a file");
+        assert_eq!(ffmpeg.duration_ms(&nothing, &Cancel::default()), None);
     }
 
     #[test]

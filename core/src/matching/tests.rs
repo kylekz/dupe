@@ -8,7 +8,6 @@ use image::{
     codecs::jpeg::JpegEncoder,
     imageops::{self, FilterType},
 };
-use rayon::prelude::*;
 
 use super::*;
 use crate::{
@@ -459,22 +458,32 @@ fn blank_pictures_are_never_called_resaved() {
 
 #[test]
 fn different_taken_times_are_two_shots() {
-    assert!(two_shots(1_000, 2_000));
-    assert!(two_shots(1_120, 1_370));
-    assert!(!two_shots(1_120, 1_120));
+    let at = |taken_ms| MediaInfo {
+        taken_ms,
+        ..MediaInfo::default()
+    };
+    let shots = |a, b| two_shots(&at(Some(a)), &at(Some(b)));
+    assert!(shots(1_000, 2_000));
+    assert!(shots(1_120, 1_370));
+    assert!(!shots(1_120, 1_120));
     // One copy lost the part below a second.
-    assert!(!two_shots(1_000, 1_370));
-    assert!(two_shots(1_000, 2_370));
-    assert!(!two_shots(-1_000, -400));
+    assert!(!shots(1_000, 1_370));
+    assert!(shots(1_000, 2_370));
+    assert!(!shots(-1_000, -400));
+    assert!(!two_shots(&at(None), &at(Some(1_000))));
+
+    // An exported video carries the day of the export, and no camera.
+    let camera = MediaInfo {
+        has_camera: true,
+        ..at(Some(1_000))
+    };
+    assert!(two_takes(&at(Some(1_000)), &at(Some(9_000))));
+    assert!(!two_takes(&camera, &at(Some(9_000))));
 
     let folder = Folder::new();
     let image = photo(3, 1.0);
     let (a, _) = folder.look("a.jpg", &jpeg(&image, 90));
     let (b, _) = folder.look("b.jpg", &jpeg(&image, 70));
-    let at = |taken_ms| MediaInfo {
-        taken_ms,
-        ..MediaInfo::default()
-    };
     let level = |x, y| compare_photos((&a, &at(x)), (&b, &at(y)));
     assert_eq!(level(Some(1_000), Some(1_000)), Some(MatchLevel::Resaved));
     assert_eq!(level(None, Some(1_000)), Some(MatchLevel::Resaved));

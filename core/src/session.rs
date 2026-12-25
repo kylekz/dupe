@@ -52,6 +52,7 @@ pub struct Snapshot {
     /// The last few files read, newest last.
     pub recent: Vec<PathBuf>,
     pub groups: Vec<GroupPreview>,
+    /// How many files were left out: [`Progress::left_out`] has them.
     pub skipped: usize,
 }
 
@@ -63,6 +64,7 @@ pub struct Progress(Arc<Inner>);
 struct Inner {
     cancelled: std::sync::atomic::AtomicBool,
     snapshot: std::sync::Mutex<Snapshot>,
+    left_out: std::sync::Mutex<Vec<Skipped>>,
 }
 
 impl Progress {
@@ -92,6 +94,22 @@ impl Progress {
     /// Changes what [`snapshot`](Self::snapshot) returns. Keep `change` short.
     pub fn update(&self, change: impl FnOnce(&mut Snapshot)) {
         change(&mut self.0.snapshot.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    /// Notes files as left out, and counts them in [`Snapshot::skipped`].
+    pub fn leave_out(&self, files: impl IntoIterator<Item = Skipped>) {
+        let count = {
+            let mut left_out = self.0.left_out.lock().unwrap_or_else(|e| e.into_inner());
+            left_out.extend(files);
+            left_out.len()
+        };
+        self.update(|snapshot| snapshot.skipped = snapshot.skipped.max(count));
+    }
+
+    /// Reads the files left out so far. They are not in the snapshot: a folder
+    /// kept in the cloud has thousands. Keep `read` short.
+    pub fn left_out<T>(&self, read: impl FnOnce(&[Skipped]) -> T) -> T {
+        read(&self.0.left_out.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
@@ -167,7 +185,6 @@ struct Found {
 
 impl Scan<'_> {
     fn run(&self, options: &ScanOptions) -> Result<ScanReport, ScanError> {
-        self.show_skipped();
         let by_looks = options.level >= MatchLevel::Resaved;
         let hashing = self.to_hash();
         // How much of the bar each stage gets, by a rough guess of the time it takes.
@@ -235,23 +252,16 @@ impl Scan<'_> {
     fn skip(&self, file: FileId, reason: SkipReason) {
         let path = &self.files[file].path;
         let mut skipped = self.skipped.lock().unwrap_or_else(PoisonError::into_inner);
-        if !skipped.iter().any(|s| s.path == *path) {
-            skipped.push(Skipped {
-                path: path.clone(),
-                reason,
-            });
+        if skipped.iter().any(|s| s.path == *path) {
+            return;
         }
+        let left_out = Skipped {
+            path: path.clone(),
+            reason,
+        };
+        skipped.push(left_out.clone());
         drop(skipped);
-        self.show_skipped();
-    }
-
-    fn show_skipped(&self) {
-        let count = self
-            .skipped
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len();
-        self.progress.update(|s| s.skipped = count);
+        self.progress.leave_out([left_out]);
     }
 
     /// Whether the file is still the one that was listed. Called before and after reading it.
@@ -295,7 +305,7 @@ impl Scan<'_> {
     fn info(&self, file: FileId) -> &MediaInfo {
         self.infos[file].get_or_init(|| {
             let file = &self.files[file];
-            probe::probe(&file.path, file.format).unwrap_or_default()
+            probe::probe(&file.path).unwrap_or_default()
         })
     }
 
@@ -475,7 +485,15 @@ impl Scan<'_> {
             let size = prints[i].as_ref().map_or((0, 0), |p| p.size);
             u64::from(size.0) * u64::from(size.1)
         };
-        self.gather(sets, photos, links, level, &best, &confirm)
+        self.gather(
+            sets,
+            photos,
+            links,
+            level,
+            &best,
+            &confirm,
+            matching::two_shots,
+        )
     }
 
     /// The groups among videos that look the same, and whether ffmpeg was missed.
@@ -583,7 +601,15 @@ impl Scan<'_> {
             others.par_iter().copied().filter(same).collect()
         };
         let best = |i: usize| self.info(sets[videos[i]][0]).pixels().unwrap_or(0);
-        let found = self.gather(sets, videos, links, level, &best, &confirm)?;
+        let found = self.gather(
+            sets,
+            videos,
+            links,
+            level,
+            &best,
+            &confirm,
+            matching::two_takes,
+        )?;
         Ok((found, false))
     }
 
@@ -596,6 +622,7 @@ impl Scan<'_> {
         level: MatchLevel,
         pixels: &(dyn Fn(usize) -> u64 + Sync),
         confirm: &(dyn Fn(usize, &[usize]) -> Vec<usize> + Sync),
+        two_shots: fn(&MediaInfo, &MediaInfo) -> bool,
     ) -> Result<Vec<Found>, ScanError> {
         links.sort_unstable_by_key(|l| (l.a, l.b));
         let file = |i: usize| &self.files[sets[members[i]][0]];
@@ -638,14 +665,8 @@ impl Scan<'_> {
                     group.iter().for_each(|&i| {
                         free.insert(i, false);
                     });
-                    let times: Vec<i64> = group
-                        .iter()
-                        .filter_map(|&i| self.info(sets[members[i]][0]).taken_ms)
-                        .collect();
-                    if times
-                        .iter()
-                        .any(|&a| times.iter().any(|&b| matching::two_shots(a, b)))
-                    {
+                    let infos = || group.iter().map(|&i| self.info(sets[members[i]][0]));
+                    if infos().any(|a| infos().any(|b| two_shots(a, b))) {
                         continue;
                     }
                     let files: Vec<FileId> = group.iter().map(|&i| sets[members[i]][0]).collect();
@@ -772,7 +793,6 @@ impl Scan<'_> {
             s.stage = Stage::Done;
             s.done = s.total;
             s.current = None;
-            s.skipped = skipped.len();
         });
         Ok(ScanReport {
             root: options.root.clone(),

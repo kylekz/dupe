@@ -1,4 +1,8 @@
-//! Boxes within boxes: MP4 and MOV videos, HEIC and AVIF photos, Canon's CR3.
+//! Boxes within boxes: MP4 and MOV videos, HEIC and AVIF photos.
+
+use std::io::{self, Cursor};
+
+use heifer::ReadError;
 
 use super::{
     dates, exif,
@@ -83,226 +87,46 @@ pub fn read(source: &mut Source, info: &mut MediaInfo) -> Parsed<()> {
         _ => Vec::new(),
     };
     let brands = brands.as_chunks::<4>().0;
-    if brands.first() == Some(b"crx ") {
-        return canon(source, info);
-    }
     // Photos that move also hold a video, and the photo is what is shown.
     let photo = brands.iter().any(|brand| PHOTO_BRANDS.contains(&brand));
-    if photo && let Some(meta) = find(source, whole, b"meta")? {
-        tolerate(picture(source, meta, info))?;
+    if photo {
+        picture(source, info)?;
         if info.width.is_some() {
             return Ok(());
         }
     }
     if let Some(moov) = find(source, whole, b"moov")? {
-        movie(source, moov, info)?;
+        tolerate(movie(source, moov, info))?;
+    }
+    // Canon's RAW files are built like a video of one second.
+    if brands.first() == Some(b"crx ") {
+        info.duration_ms = None;
     }
     Ok(())
 }
 
 // Photos
 
-fn picture(source: &mut Source, meta: Span, info: &mut MediaInfo) -> Parsed<()> {
-    let meta = meta.skip(4);
-    let primary = find_path(source, meta, &[b"pitm"])?;
-    let main = match source.u8(primary.start)? {
-        0 => u32::from(source.u16be(primary.start + 4)?),
-        _ => source.u32be(primary.start + 4)?,
-    };
-    tolerate(picture_size(source, meta, main, info))?;
-    if let Some(block) = tolerate(exif_block(source, meta))? {
+fn picture(source: &mut Source, info: &mut MediaInfo) -> Parsed<()> {
+    fn parsed<T>(result: Result<T, ReadError>) -> Parsed<T> {
+        result.map_err(|error| match error {
+            ReadError::Io(error) if error.kind() != io::ErrorKind::UnexpectedEof => Stop::Io(error),
+            _ => Stop::Damaged,
+        })
+    }
+    if let Some(shown) = tolerate(parsed(heifer::read_info_reader(source.input())))? {
+        let size = (u64::from(shown.width), u64::from(shown.height));
+        super::set_size(info, Some(size), false);
+    }
+    let notes = tolerate(parsed(heifer::read_metadata_reader(source.input())))?;
+    if let Some(block) = notes.and_then(|notes| notes.exif) {
+        let len = block.len() as u64;
+        let mut block = Source::new(Cursor::new(block), len);
+        let whole = block.whole();
         // Its orientation repeats the turn already applied, or is out of date.
-        tolerate(exif::notes(source, block, info))?;
+        tolerate(exif::notes(&mut block, whole, info))?;
     }
     Ok(())
-}
-
-fn picture_size(source: &mut Source, meta: Span, main: u32, info: &mut MediaInfo) -> Parsed<()> {
-    let properties = find_path(source, meta, &[b"iprp"])?;
-    let list = find_path(source, properties, &[b"ipco"])?;
-    let mut atoms = Vec::new();
-    each(source, list, &mut |_, atom| {
-        atoms.push((atom.kind, atom.body));
-        Ok(())
-    })?;
-
-    let mut order = Vec::new();
-    each(source, properties, &mut |source, atom| {
-        if &atom.kind == b"ipma" && order.is_empty() {
-            order = properties_of(source, atom.body, main)?;
-        }
-        Ok(())
-    })?;
-
-    let mut size = None;
-    let mut sideways = false;
-    for index in order {
-        let Some((kind, body)) = usize::from(index).checked_sub(1).and_then(|i| atoms.get(i))
-        else {
-            continue;
-        };
-        match kind {
-            b"ispe" => {
-                let width = source.u32be(body.start + 4)?;
-                let height = source.u32be(body.start + 8)?;
-                size = Some((u64::from(width), u64::from(height)));
-            }
-            b"clap" => {
-                let crop = (
-                    ratio(source, body.start)?.filter(|&width| width > 0),
-                    ratio(source, body.start + 8)?.filter(|&height| height > 0),
-                );
-                if let ((Some(width), Some(height)), Some(full)) = (crop, size)
-                    && width <= full.0
-                    && height <= full.1
-                {
-                    size = Some((width, height));
-                }
-            }
-            b"irot" => sideways ^= source.u8(body.start)? & 1 == 1,
-            _ => {}
-        }
-    }
-    super::set_size(info, size, sideways);
-    Ok(())
-}
-
-fn ratio(source: &mut Source, at: u64) -> Parsed<Option<u64>> {
-    let above = u64::from(source.u32be(at)?);
-    let below = u64::from(source.u32be(at + 4)?);
-    Ok(above.checked_div(below))
-}
-
-/// The numbers of the properties of `item`, in the order they apply.
-fn properties_of(source: &mut Source, ipma: Span, item: u32) -> Parsed<Vec<u16>> {
-    let version = source.u8(ipma.start)?;
-    let wide = source.u8(ipma.start + 3)? & 1 == 1;
-    let count = source.u32be(ipma.start + 4)?;
-    let mut at = ipma.start + 8;
-    for _ in 0..count {
-        let id = if version == 0 {
-            at += 2;
-            u32::from(source.u16be(at - 2)?)
-        } else {
-            at += 4;
-            source.u32be(at - 4)?
-        };
-        let properties = source.u8(at)?;
-        at += 1;
-        let mut found = Vec::new();
-        for _ in 0..properties {
-            // The top bit says whether a reader must understand the property.
-            if wide {
-                found.push(source.u16be(at)? & 0x7FFF);
-                at += 2;
-            } else {
-                found.push(u16::from(source.u8(at)? & 0x7F));
-                at += 1;
-            }
-        }
-        if id == item {
-            return Ok(found);
-        }
-    }
-    Ok(Vec::new())
-}
-
-/// Where the EXIF block is, past the count that says how far in it starts.
-fn exif_block(source: &mut Source, meta: Span) -> Parsed<Span> {
-    let items = find_path(source, meta, &[b"iinf"])?;
-    let entries = match source.u8(items.start)? {
-        0 => items.skip(6),
-        _ => items.skip(8),
-    };
-    let mut exif = None;
-    each(source, entries, &mut |source, atom| {
-        let at = atom.body.start;
-        let (id, kind) = match source.u8(at)? {
-            2 => (u32::from(source.u16be(at + 4)?), at + 8),
-            3 => (source.u32be(at + 4)?, at + 10),
-            _ => return Ok(()),
-        };
-        if exif.is_none() && &source.bytes(kind)? == b"Exif" {
-            exif = Some(id);
-        }
-        Ok(())
-    })?;
-    let block = place_of(source, meta, exif.ok_or(Stop::Damaged)?)?;
-    let skipped = u64::from(source.u32be(block.start)?);
-    Ok(block.skip(4 + skipped))
-}
-
-/// Where the first piece of `item` is in the file.
-fn place_of(source: &mut Source, meta: Span, item: u32) -> Parsed<Span> {
-    let table = find_path(source, meta, &[b"iloc"])?;
-    let version = source.u8(table.start)?;
-    let sizes = source.u16be(table.start + 4)?;
-    let [offset_size, len_size, base_size, index_size] =
-        [12, 8, 4, 0].map(|shift| u64::from(sizes >> shift & 0xF));
-    let index_size = if version == 0 { 0 } else { index_size };
-    if [offset_size, len_size, base_size, index_size]
-        .iter()
-        .any(|&size| size > 8)
-    {
-        return Err(Stop::Damaged);
-    }
-    let mut at = table.start + 6;
-    let mut next = |source: &mut Source, size: u64| -> Parsed<u64> {
-        let mut bytes = [0; 8];
-        source.read(at, &mut bytes[8 - size as usize..])?;
-        at += size;
-        Ok(u64::from_be_bytes(bytes))
-    };
-    let id_size = if version < 2 { 2 } else { 4 };
-    let count = next(source, id_size)?;
-    for _ in 0..count {
-        let id = next(source, id_size)?;
-        let method = if version == 0 {
-            0
-        } else {
-            next(source, 2)? & 0xF
-        };
-        next(source, 2)?;
-        let base = next(source, base_size)?;
-        let pieces = next(source, 2)?;
-        for piece in 0..pieces {
-            next(source, index_size)?;
-            let offset = next(source, offset_size)?;
-            let len = next(source, len_size)?;
-            if id == u64::from(item) && piece == 0 {
-                let within = match method {
-                    0 => source.whole(),
-                    1 => find_path(source, meta, &[b"idat"])?,
-                    _ => return Err(Stop::Damaged),
-                };
-                let start = within.skip(base.saturating_add(offset));
-                return Ok(if len == 0 { start } else { start.first(len) });
-            }
-        }
-    }
-    Err(Stop::Damaged)
-}
-
-fn canon(source: &mut Source, info: &mut MediaInfo) -> Parsed<()> {
-    const NOTES: [u8; 16] = [
-        0x85, 0xC0, 0xB6, 0x87, 0x82, 0x0F, 0x11, 0xE0, 0x81, 0x11, 0xF4, 0xCE, 0x46, 0x2B, 0x6A,
-        0x48,
-    ];
-    let whole = source.whole();
-    let movie = find_path(source, whole, &[b"moov"])?;
-    each(source, movie, &mut |source, atom| {
-        if &atom.kind != b"uuid" || source.bytes(atom.body.start)? != NOTES {
-            return Ok(());
-        }
-        each(
-            source,
-            atom.body.skip(16),
-            &mut |source, atom| match atom.kind {
-                [b'C', b'M', b'T', which] => exif::canon_notes(source, atom.body, which, info),
-                _ => Ok(()),
-            },
-        )
-    })
 }
 
 // Videos
@@ -311,6 +135,8 @@ type Size = (u64, u64);
 
 struct Track {
     size: Size,
+    /// The shape of the pixels is nowhere to be found, and they may not be square.
+    is_vague: bool,
     sideways: bool,
     enabled: bool,
 }
@@ -348,19 +174,26 @@ fn movie(source: &mut Source, moov: Span, info: &mut MediaInfo) -> Parsed<()> {
     let shown = tracks
         .iter()
         .max_by_key(|track| (track.enabled, track.size.0.saturating_mul(track.size.1)));
-    if let Some(track) = shown {
+    if let Some(track) = shown.filter(|track| !track.is_vague) {
         super::set_size(info, Some(track.size), track.sideways != sideways);
     }
-    info.taken_ms = info.taken_ms.or(created);
+    if tolerate(is_converted(source, moov))? != Some(true) {
+        info.taken_ms = info.taken_ms.or(created);
+    }
     // Written in fragments, a video goes on after what its headers count.
-    let fragments = match find(source, moov, b"mvex")? {
-        Some(extends) => tolerate(fragments_ms(source, moov, extends, timescale))?.flatten(),
-        None => None,
-    };
-    info.duration_ms = milliseconds(duration, timescale)
-        .or(Some(longest_track).filter(|&ms| ms > 0))
-        .max(fragments);
+    if find(source, moov, b"mvex")?.is_none() {
+        info.duration_ms =
+            milliseconds(duration, timescale).or(Some(longest_track).filter(|&ms| ms > 0));
+    }
     Ok(())
+}
+
+/// Whether HandBrake wrote the file. It dates a video to when it was converted;
+/// ffmpeg leaves the date out unless told otherwise.
+fn is_converted(source: &mut Source, moov: Span) -> Parsed<bool> {
+    let meta = find_path(source, moov, &[b"udta", b"meta"])?.skip(4);
+    let tool = find_path(source, meta, &[b"ilst", b"\xA9too", b"data"])?.skip(8);
+    Ok(source.text(tool, 16)?.starts_with("HandBrake"))
 }
 
 /// The start that `mvhd` and `mdhd` share.
@@ -441,19 +274,21 @@ fn track(source: &mut Source, trak: Span) -> Parsed<Option<Track>> {
         u64::from(source.u16be(header + matrix + 36)?),
         u64::from(source.u16be(header + matrix + 40)?),
     );
-    let size = tolerate(coded_size(source, media, planned))?
-        .filter(|size| size.0 > 0 && size.1 > 0)
-        .unwrap_or(planned);
+    let (size, is_vague) = tolerate(coded_size(source, media, planned))?
+        .filter(|(size, _)| size.0 > 0 && size.1 > 0)
+        .unwrap_or((planned, false));
     Ok(Some(Track {
         size,
+        is_vague,
         sideways,
         enabled,
     }))
 }
 
-/// The size of the stored picture, with the pixels made square. Their shape is
-/// written down, or else follows from the size the track is `planned` to take up.
-fn coded_size(source: &mut Source, media: Span, planned: Size) -> Parsed<Size> {
+/// The size of the stored picture, with the pixels made square, and whether that is
+/// vague. Their shape is written down, or else follows from the size the track is
+/// `planned` to take up.
+fn coded_size(source: &mut Source, media: Span, planned: Size) -> Parsed<(Size, bool)> {
     const FIELDS: u64 = 78;
     let formats = find_path(source, media, &[b"minf", b"stbl", b"stsd"])?;
     let format = atom(source, formats.skip(8))?.ok_or(Stop::Damaged)?.body;
@@ -461,14 +296,15 @@ fn coded_size(source: &mut Source, media: Span, planned: Size) -> Parsed<Size> {
         u64::from(source.u16be(format.start + 24)?),
         u64::from(source.u16be(format.start + 26)?),
     );
-    let pixel = match find(source, format.skip(FIELDS), b"pasp")? {
-        Some(shape) => (
+    if let Some(shape) = find(source, format.skip(FIELDS), b"pasp")? {
+        let pixel = (
             u64::from(source.u32be(shape.start)?),
             u64::from(source.u32be(shape.start + 4)?),
-        ),
-        None => (planned.0 * size.1, planned.1 * size.0),
-    };
-    Ok(super::square_pixels(size, pixel))
+        );
+        return Ok((super::square_pixels(size, pixel), false));
+    }
+    let shown = super::square_pixels(size, (planned.0 * size.1, planned.1 * size.0));
+    Ok((shown, shown == size && super::is_of_tv(size)))
 }
 
 /// The notes phones leave in `moov/meta`: a list of values, each either under a
@@ -524,13 +360,9 @@ fn user_notes(source: &mut Source, udta: Span, info: &mut MediaInfo) -> Parsed<(
     each(source, udta, &mut |source, atom| {
         match &atom.kind {
             b"meta" => listed_notes(source, atom.body, info)?,
-            b"loci" => {
-                // The place's name, however long, then its position.
-                let notes = source.some(atom.body.skip(6), 256)?;
-                let end = notes.iter().position(|&byte| byte == 0);
-                let position = end.and_then(|end| notes.get(end + 2..end + 10));
-                info.has_location |=
-                    position.is_some_and(|position| position.iter().any(|&byte| byte != 0));
+            // Canon's: a version and a language come before the text.
+            b"manu" | b"modl" => {
+                info.has_camera |= !source.text(atom.body.skip(6), 64)?.is_empty();
             }
             // A length and a language come before the text.
             [0xA9, ..] => note(atom.kind, &source.text(atom.body.skip(4), 64)?, info),
@@ -543,156 +375,4 @@ fn user_notes(source: &mut Source, udta: Span, info: &mut MediaInfo) -> Parsed<(
 /// Whether `+27.5916+086.5640/` names a place; phones without a fix write zeros.
 fn is_place(text: &str) -> bool {
     text.bytes().any(|digit| (b'1'..=b'9').contains(&digit))
-}
-
-/// Where the last of a video's fragments ends.
-fn fragments_ms(
-    source: &mut Source,
-    moov: Span,
-    extends: Span,
-    movie_scale: u64,
-) -> Parsed<Option<u64>> {
-    if let Some(header) = find(source, extends, b"mehd")? {
-        let duration = match source.u8(header.start)? {
-            0 => u64::from(source.u32be(header.start + 4)?),
-            _ => source.u64be(header.start + 4)?,
-        };
-        if let Some(ms) = milliseconds(duration, movie_scale) {
-            return Ok(Some(ms));
-        }
-    }
-    let scales = track_scales(source, moov, extends)?;
-    let whole = source.whole();
-    let rest = Span {
-        start: tolerate(last_fragment(source))?.unwrap_or(moov.end),
-        ..whole
-    };
-    // Sound and picture can take turns, so the very last fragment is not enough.
-    let mut last = [None; 4];
-    each(source, rest, &mut |_, atom| {
-        if &atom.kind == b"moof" {
-            last.rotate_left(1);
-            last[3] = Some(atom.body);
-        }
-        Ok(())
-    })?;
-    let mut longest = None;
-    for fragment in last.into_iter().flatten() {
-        each(source, fragment, &mut |source, atom| {
-            if &atom.kind == b"traf" {
-                longest = longest.max(tolerate(fragment_end_ms(source, atom.body, &scales))?);
-            }
-            Ok(())
-        })?;
-    }
-    // Out of patience, the last fragment seen may not be the last there is.
-    Ok(longest.filter(|_| !source.is_spent()))
-}
-
-/// Track numbers with their time scales and usual frame lengths.
-fn track_scales(source: &mut Source, moov: Span, extends: Span) -> Parsed<Vec<(u32, u64, u64)>> {
-    let mut scales = Vec::new();
-    each(source, moov, &mut |source, atom| {
-        if &atom.kind == b"trak" && scales.len() < 64 {
-            let header = find_path(source, atom.body, &[b"tkhd"])?.start;
-            let id = if source.u8(header)? == 0 { 12 } else { 20 };
-            let id = source.u32be(header + id)?;
-            let media = find_path(source, atom.body, &[b"mdia", b"mdhd"])?;
-            scales.push((id, clock(source, media)?.timescale, 0));
-        }
-        Ok(())
-    })?;
-    each(source, extends, &mut |source, atom| {
-        if &atom.kind == b"trex" {
-            let id = source.u32be(atom.body.start + 4)?;
-            let frame = source.u32be(atom.body.start + 12)?;
-            for scale in scales.iter_mut().filter(|scale| scale.0 == id) {
-                scale.2 = u64::from(frame);
-            }
-        }
-        Ok(())
-    })?;
-    Ok(scales)
-}
-
-/// Where the last fragment is, from the index some writers leave at the very end.
-fn last_fragment(source: &mut Source) -> Parsed<u64> {
-    let end = source.whole().end;
-    let tail = end.checked_sub(16).ok_or(Stop::Damaged)?;
-    if &source.bytes(tail + 4)? != b"mfro" {
-        return Err(Stop::Damaged);
-    }
-    let len = u64::from(source.u32be(tail + 12)?);
-    let index = Span {
-        start: end.checked_sub(len).ok_or(Stop::Damaged)?,
-        end,
-    };
-    let index = find_path(source, index, &[b"mfra"])?;
-    let mut last = 0;
-    each(source, index, &mut |source, atom| {
-        if &atom.kind != b"tfra" {
-            return Ok(());
-        }
-        let at = atom.body.start;
-        let long = source.u8(at)? != 0;
-        let sizes = source.u32be(at + 8)?;
-        let count = u64::from(source.u32be(at + 12)?);
-        let words = if long { 16 } else { 8 };
-        let entry = words
-            + (0..3)
-                .map(|n| u64::from(sizes >> (n * 2) & 3) + 1)
-                .sum::<u64>();
-        let entry = atom.body.skip(16 + entry * count.saturating_sub(1)).start;
-        let offset = if long {
-            source.u64be(entry + 8)?
-        } else {
-            u64::from(source.u32be(entry + 4)?)
-        };
-        last = last.max(offset);
-        Ok(())
-    })?;
-    Some(last).filter(|&at| at > 0).ok_or(Stop::Damaged)
-}
-
-/// When a track's part of a fragment ends.
-fn fragment_end_ms(source: &mut Source, traf: Span, scales: &[(u32, u64, u64)]) -> Parsed<u64> {
-    let header = find_path(source, traf, &[b"tfhd"])?.start;
-    let flags = source.u32be(header)?;
-    let id = source.u32be(header + 4)?;
-    let &(_, scale, usual) = scales
-        .iter()
-        .find(|scale| scale.0 == id)
-        .ok_or(Stop::Damaged)?;
-    let usual = if flags & 8 != 0 {
-        let before = [(1, 8), (2, 4)]
-            .iter()
-            .filter(|(flag, _)| flags & flag != 0);
-        u64::from(source.u32be(header + 8 + before.map(|(_, size)| size).sum::<u64>())?)
-    } else {
-        usual
-    };
-    let started = find_path(source, traf, &[b"tfdt"])?.start;
-    let mut end = match source.u8(started)? {
-        0 => u64::from(source.u32be(started + 4)?),
-        _ => source.u64be(started + 4)?,
-    };
-    each(source, traf, &mut |source, atom| {
-        if &atom.kind != b"trun" {
-            return Ok(());
-        }
-        let flags = source.u32be(atom.body.start)?;
-        let count = u64::from(source.u32be(atom.body.start + 4)?);
-        if flags & 0x100 == 0 {
-            end = end.saturating_add(count.saturating_mul(usual));
-            return Ok(());
-        }
-        let fields = u64::from((flags >> 8 & 0xF).count_ones()) * 4;
-        let before = u64::from((flags & 5).count_ones()) * 4;
-        for sample in 0..count {
-            let at = atom.body.skip(8 + before + sample * fields);
-            end = end.saturating_add(u64::from(source.u32be(at.start)?));
-        }
-        Ok(())
-    })?;
-    milliseconds(end, scale).ok_or(Stop::Damaged)
 }

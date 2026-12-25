@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Line numbers in a panic, without the gigabyte that full debug information takes.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+# Every step reports, also after one fails: a run on Windows is too slow to learn one thing from.
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The tests that compare video frames skip themselves without it.
+      - name: Install ffmpeg
+        continue-on-error: true
+        run: choco install ffmpeg --yes --no-progress
+      - name: Test the engine
+        if: ${{ !cancelled() }}
+        run: cargo test -p dupe-core --locked --no-fail-fast
+      - name: Test the app
+        if: ${{ !cancelled() }}
+        run: cargo test -p dupe --locked --no-fail-fast
+      - name: Build the app
+        id: build
+        if: ${{ !cancelled() }}
+        run: cargo build --release --locked
+      - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          version: v0.11.0
+      - name: Package the app
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: nsh package --target windows --out dist
+      - name: Keep the packaged app
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dupe-windows
+          # The folder to run dupe from, and its installer when the runner has Inno Setup.
+          path: |
+            dist/Dupe/
+            dist/*-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+      # Checks what scripts/README.md says about Windows against Windows itself.
+      # A difference is worth reading, not worth failing the build.
+      - name: Compare Windows with what the Wine notes expect of it
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: cargo run --manifest-path scripts/windows-probe/Cargo.toml --target-dir target/probe -- --other "$env:GITHUB_WORKSPACE"
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install GTK, clang and ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libgtk-4-dev clang ffmpeg
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked --no-fail-fast
+      - name: Build the app
+        if: ${{ !cancelled() }}
+        run: cargo build --release --locked

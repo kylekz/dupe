@@ -136,23 +136,21 @@ fn trash_folders_are_never_entered() {
     ];
     assert_eq!(names(&list(&options)), expected);
 
-    // Not even when the trash, or a folder in it, is the one to scan.
-    for exclude in [
-        root.path().to_owned(),
-        root.path().parent().unwrap().to_owned(),
-    ] {
-        let exclude = vec![exclude];
-        assert_eq!(
-            names(&list(&ScanOptions {
-                exclude,
-                ..options.clone()
-            })),
-            [""; 0]
-        );
+    // Whoever picks the trash, or a folder in it, is told why nothing is found.
+    let as_root = |root: PathBuf| {
+        let options = ScanOptions {
+            root,
+            ..options.clone()
+        };
+        list_media(&options, &Progress::new()).map(|listing| names(&listing))
+    };
+    for inside in ["Dupe trash", "2019/!trash", "2019/deep/!trash/in"] {
+        assert!(as_root(root.path().join(inside)).is_err(), "{inside}");
     }
+    assert_eq!(as_root(root.path().join("2019")).unwrap(), ["a.jpg"]);
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 #[test]
 fn trash_folders_are_known_in_any_case() {
     let root = folder(&["Dupe Trash/a.jpg", "in/!TRASH/a.jpg", "a.jpg"]);
@@ -223,6 +221,7 @@ fn a_folder_that_cannot_be_read_is_reported_and_the_rest_is_listed() {
             }]
         );
         assert_eq!(progress.snapshot().skipped, 1);
+        progress.left_out(|files| assert_eq!(files, listing.skipped));
         assert!(as_root.is_err());
     }
 }
@@ -298,13 +297,19 @@ mod on_windows {
     }
 
     #[test]
-    fn hidden_and_system_files_and_folders_are_left_out() {
-        let root = folder(&["a.jpg", "hidden.jpg", "system.jpg", "hidden/b.jpg"]);
-        for (name, attributes) in [("hidden.jpg", 2), ("system.jpg", 4), ("hidden", 2)] {
+    fn what_explorer_hides_is_left_out() {
+        const HIDDEN: u32 = 2;
+        const SYSTEM: u32 = 4;
+        let root = folder(&["a.jpg", "hidden.jpg", "hidden/b.jpg", "own icon/c.jpg"]);
+        for (name, attributes) in [
+            ("hidden.jpg", HIDDEN),
+            ("hidden", HIDDEN | SYSTEM),
+            ("own icon", SYSTEM),
+        ] {
             set_attributes(&root.path().join(name), attributes);
         }
         let listing = list(&options(root.path()));
-        assert_eq!(names(&listing), ["a.jpg"]);
+        assert_eq!(names(&listing), ["a.jpg", "own icon/c.jpg"]);
         assert_eq!(listing.skipped, []);
     }
 
@@ -330,7 +335,7 @@ mod on_windows {
                 reason
             }]
         );
-        assert!(probe::probe(&cloud, Format::Jpeg).is_err());
+        assert!(probe::probe(&cloud).is_err());
     }
 
     #[test]
@@ -356,7 +361,7 @@ mod on_windows {
         let listing = list(&options(root.path()));
         assert_eq!(listing.files.len(), 1);
         assert!(listing.files[0].path.as_os_str().len() > 260);
-        assert!(probe::probe(&listing.files[0].path, Format::Jpeg).is_ok());
+        assert!(probe::probe(&listing.files[0].path).is_ok());
     }
 
     #[test]
@@ -372,8 +377,9 @@ mod on_windows {
 
     #[test]
     fn paths_compare_however_they_are_written() {
-        let same = |a: &str, b: &str| comparable(Path::new(a)) == comparable(Path::new(b));
+        let same = |a: &str, b: &str| key(Path::new(a)) == key(Path::new(b));
         assert!(same(r"C:\Users\Me\Pictures", r"c:/users/me/PICTURES\"));
+        assert!(same(r"D:\", r"\\?\d:\"));
         assert!(same(r"\\?\C:\Pictures", r"C:\pictures"));
         assert!(same(r"\\?\UNC\Server\Share\a", r"\\server\share\A"));
         assert!(same(r"C:\Fotos\Ärger", r"C:\fotos\ärger"));

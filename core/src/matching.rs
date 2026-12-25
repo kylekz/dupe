@@ -132,11 +132,23 @@ fn same_shape(a: &Fingerprint, b: &Fingerprint, slack: f32) -> bool {
     (a.aspect / b.aspect).ln().abs() <= slack
 }
 
-/// Whether two known taken times mean two shots. A re-save can lose the part below
-/// a second, so a whole second also stands for any moment in it.
-pub(crate) fn two_shots(a: i64, b: i64) -> bool {
+/// Whether two photos say that they were taken at different times. A re-save can lose
+/// the part below a second, so a whole second also stands for any moment in it.
+pub(crate) fn two_shots(a: &MediaInfo, b: &MediaInfo) -> bool {
     let whole = |ms: i64| ms.rem_euclid(1000) == 0;
-    a != b && !((whole(a) || whole(b)) && a.div_euclid(1000) == b.div_euclid(1000))
+    match (a.taken_ms, b.taken_ms) {
+        (Some(a), Some(b)) => {
+            let one_second = a.div_euclid(1000) == b.div_euclid(1000);
+            a != b && !((whole(a) || whole(b)) && one_second)
+        }
+        _ => false,
+    }
+}
+
+/// The same for videos. Programs that export a video write the day of the export, and
+/// not which camera filmed it: such a date says nothing beside one with a camera.
+pub(crate) fn two_takes(a: &MediaInfo, b: &MediaInfo) -> bool {
+    a.has_camera == b.has_camera && two_shots(a, b)
 }
 
 /// How different two pictures look: the sum of all differences in brightness.
@@ -161,9 +173,19 @@ pub fn compare_photos(
     a: (&Fingerprint, &MediaInfo),
     b: (&Fingerprint, &MediaInfo),
 ) -> Option<MatchLevel> {
-    let shots = matches!((a.1.taken_ms, b.1.taken_ms), (Some(a), Some(b)) if two_shots(a, b));
+    compare(a, b, two_shots(a.1, b.1))
+}
+
+/// The same place an hour later is another picture, not a second try.
+const SECOND_TRY_MS: u64 = 3_600_000;
+
+fn compare(
+    a: (&Fingerprint, &MediaInfo),
+    b: (&Fingerprint, &MediaInfo),
+    two_shots: bool,
+) -> Option<MatchLevel> {
     if same_look(a.0, b.0) {
-        return Some(if shots {
+        return Some(if two_shots {
             MatchLevel::Similar
         } else {
             MatchLevel::Resaved
@@ -171,13 +193,10 @@ pub fn compare_photos(
     }
     let long_between = matches!(
         (a.1.taken_ms, b.1.taken_ms),
-        (Some(a), Some(b)) if a.abs_diff(b) > SECOND_TRY_MS
+        (Some(a), Some(b)) if two_shots && a.abs_diff(b) > SECOND_TRY_MS
     );
     (!long_between && similar(a.0, b.0)).then_some(MatchLevel::Similar)
 }
-
-/// The same place an hour later is another picture, not a second try.
-const SECOND_TRY_MS: u64 = 3_600_000;
 
 fn same_look(a: &Fingerprint, b: &Fingerprint) -> bool {
     if !same_shape(a, b, 0.02) {
@@ -271,7 +290,7 @@ pub fn compare_videos(
     // The loosest frame decides.
     a.0.iter()
         .zip(b.0)
-        .map(|(x, y)| compare_photos((x, a.1), (y, b.1)))
+        .map(|(x, y)| compare((x, a.1), (y, b.1), two_takes(a.1, b.1)))
         .collect::<Option<Vec<_>>>()?
         .into_iter()
         .max()

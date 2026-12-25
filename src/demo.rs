@@ -389,7 +389,7 @@ pub fn thousands(groups: usize) -> ScanReport {
         });
     }
     let skipped = |name: &str, reason| Skipped {
-        path: many.root.join(name),
+        path: many.root.join(name).components().collect(),
         reason,
     };
     many.skipped = vec![

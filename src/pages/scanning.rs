@@ -1,7 +1,10 @@
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use dupe_core::{
-    Format, MatchLevel, MediaKind, ScanReport, SkipReason,
+    Format, MatchLevel, MediaKind, ScanReport, SkipReason, Skipped,
     session::{GroupPreview, Stage},
 };
 use nsh_core::{
@@ -430,25 +433,23 @@ fn stages(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoElement {
 
 /// The files a scan left out, taken when the user asks for them.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct LeftOut {
+pub(super) struct LeftOut {
     unreadable: Vec<SharedString>,
     cloud: Vec<SharedString>,
 }
 
 impl LeftOut {
-    fn of(store: Store) -> Self {
-        let root = store.folder();
+    /// `files`, which a scan of `root` left out.
+    pub(super) fn of(root: &Path, files: &[Skipped]) -> Self {
         let mut out = Self::default();
-        store.left_out(|files| {
-            for file in files {
-                let path = file.path.strip_prefix(&root).unwrap_or(&file.path);
-                let list = match file.reason {
-                    SkipReason::Unreadable => &mut out.unreadable,
-                    SkipReason::CloudOnly => &mut out.cloud,
-                };
-                list.push(format::path(path).into());
-            }
-        });
+        for file in files {
+            let path = file.path.strip_prefix(root).unwrap_or(&file.path);
+            let list = match file.reason {
+                SkipReason::Unreadable => &mut out.unreadable,
+                SkipReason::CloudOnly => &mut out.cloud,
+            };
+            list.push(format::path(path).into());
+        }
         for files in [&mut out.unreadable, &mut out.cloud] {
             files.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
         }
@@ -501,7 +502,7 @@ enum Row {
 
 /// `2 files couldn’t be opened and were skipped`, for `all` files of which
 /// `cloud` are in the cloud only.
-fn left_out_line(all: usize, cloud: usize) -> String {
+pub(super) fn left_out_line(all: usize, cloud: usize) -> String {
     let files = format::plural(all, "file");
     let one = all == 1;
     if cloud == 0 {
@@ -534,12 +535,15 @@ fn left_out_row(
             .label("Show")
             .accessibility_label("Show the skipped files")
             .size(ButtonSize::Small)
-            .on_press(move || skipped.set(Some(untracked(|| LeftOut::of(store))))),
+            .on_press(move || {
+                let root = untracked(|| store.folder());
+                skipped.set(Some(store.left_out(|files| LeftOut::of(&root, files))));
+            }),
     )
 }
 
 /// The files left out, by reason: there can be thousands.
-fn left_out_dialog(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoElement {
+pub(super) fn left_out_dialog(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoElement {
     let row = move |at: usize| skipped.with(|s| s.as_ref().map(|s| s.row(at)));
     dialog(
         move || skipped.with(Option::is_some),

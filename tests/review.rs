@@ -1,6 +1,9 @@
 //! The review's page, headless, on the demo's sample data.
 
-use std::sync::{Mutex, PoisonError};
+use std::{
+    path::Path,
+    sync::{Mutex, PoisonError},
+};
 
 use dupe::format;
 use nsh_core::{
@@ -216,7 +219,7 @@ fn a_renamed_file_first_seen_after_the_move_has_its_picture() {
     app.set_viewport(size(px(1440.0), px(1000.0))).unwrap();
     app.wait_for(r"label:/^Keeping tokyo-night.jpg from Downloads/")
         .unwrap();
-    app.settle().unwrap();
+    app.settle();
     assert!(!app.shows("JPEG"), "a stand-in for a picture that is there");
 }
 
@@ -368,6 +371,19 @@ fn thousands_of_groups_are_a_screenful_at_a_time() {
     app.press("role:switch[Clean filename]").unwrap();
     app.wait_for(r"text:/^Decides 1,111 groups$/").unwrap();
     assert!(count(&app, frames) < 80);
+}
+
+#[test]
+fn the_skipped_files_are_a_press_away() {
+    let mut app = open("thousands", 1440.0, 1000.0);
+    app.wait_for("3 files were skipped, 2 of them only in the cloud.")
+        .unwrap();
+    app.press("Show the skipped files").unwrap();
+    app.wait_for("Skipped files").unwrap();
+    assert!(app.shows("1 file couldn’t be opened"));
+    assert!(app.shows("2 files only in the cloud"));
+    let broken = Path::new("Downloads").join("broken.jpg");
+    app.wait_for(&broken.display().to_string()).unwrap();
 }
 
 #[test]

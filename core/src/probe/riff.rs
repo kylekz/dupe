@@ -76,23 +76,12 @@ struct Stream {
 
 pub fn avi(source: &mut Source, info: &mut MediaInfo) -> Parsed<()> {
     let chunks = source.whole().skip(12);
-    each(
-        source,
-        chunks,
-        &mut |source, list| match (&list.kind, source.bytes::<4>(list.body.start)?) {
-            (b"LIST", kind) if &kind == b"hdrl" => headers(source, list.body.skip(4), info),
-            (b"LIST", kind) if &kind == b"INFO" => {
-                each(source, list.body.skip(4), &mut |source, chunk| {
-                    if &chunk.kind == b"ICRD" {
-                        let text = source.text(chunk.body, 64)?;
-                        info.taken_ms = info.taken_ms.or_else(|| date_ms(&text));
-                    }
-                    Ok(())
-                })
-            }
-            _ => Ok(()),
-        },
-    )
+    each(source, chunks, &mut |source, list| {
+        if &list.kind == b"LIST" && &source.bytes(list.body.start)? == b"hdrl" {
+            headers(source, list.body.skip(4), info)?;
+        }
+        Ok(())
+    })
 }
 
 fn headers(source: &mut Source, span: Span, info: &mut MediaInfo) -> Parsed<()> {
@@ -105,16 +94,11 @@ fn headers(source: &mut Source, span: Span, info: &mut MediaInfo) -> Parsed<()> 
             b"avih" => {
                 let microseconds = u64::from(source.u32le(at)?);
                 let frames = u64::from(source.u32le(at + 16)?);
-                let size = (
-                    u64::from(source.u32le(at + 32)?),
-                    u64::from(source.u32le(at + 36)?),
-                );
-                super::set_size(info, Some(size), false);
                 main = Some((microseconds, frames));
             }
             b"IDIT" => {
                 let text = source.text(chunk.body, 64)?;
-                info.taken_ms = date_ms(&text);
+                info.taken_ms = dates::asctime_ms(&text).or_else(|| dates::exif_ms(&text));
             }
             b"LIST" => match &source.bytes::<4>(at)? {
                 b"strl" if !stream.video => {
@@ -158,16 +142,17 @@ fn stream_header(source: &mut Source, span: Span, info: &mut MediaInfo) -> Parse
                 };
             }
             b"strf" if stream.video => {
-                let size = super::bitmap_size(source, at)?;
-                super::set_size(info, Some(size), false);
+                // The pixels of DV tapes are never square, and only the video itself tells
+                // their shape. Copies that do tell would seem to have more of them.
+                let codec: [u8; 4] = source.bytes(at + 16)?;
+                if !codec.to_ascii_lowercase().starts_with(b"dv") {
+                    let size = super::bitmap_size(source, at)?;
+                    super::set_size(info, Some(size), false);
+                }
             }
             _ => {}
         }
         Ok(())
     })?;
     Ok(stream)
-}
-
-fn date_ms(text: &str) -> Option<i64> {
-    dates::asctime_ms(text).or_else(|| dates::exif_ms(text))
 }

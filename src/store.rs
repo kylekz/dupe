@@ -71,9 +71,12 @@ pub enum Filter {
     /// Resized or re-saved, and similar shots.
     Resaved,
     Videos,
+    /// With a file the last clean-up could not move. Offered only when there are any.
+    NotMoved,
 }
 
 impl Filter {
+    /// The ones always offered.
     pub const ALL: [Self; 5] = [
         Self::All,
         Self::NeedsPick,
@@ -89,6 +92,7 @@ impl Filter {
             Self::Identical => "Identical",
             Self::Resaved => "Resized or re-saved",
             Self::Videos => "Videos",
+            Self::NotMoved => "Not moved",
         }
     }
 }
@@ -132,6 +136,10 @@ pub struct Moved {
     pub bytes: u64,
     /// The files that stayed where they were, and why.
     pub failed: Vec<(PathBuf, Trouble)>,
+    /// The files in `failed` that should have moved.
+    pub stayed: HashMap<FileId, Trouble>,
+    /// The kept files in `failed`: they stayed under their old name.
+    pub unnamed: HashMap<FileId, Trouble>,
 }
 
 /// Shared data compared by identity, so setting a signal to it never walks it.
@@ -868,6 +876,10 @@ impl Store {
         self.filter.get()
     }
 
+    pub fn filter_untracked(&self) -> Filter {
+        self.filter.get_untracked()
+    }
+
     pub fn set_filter(&self, filter: Filter) {
         self.filter.set(filter);
     }
@@ -889,6 +901,13 @@ impl Store {
                     Filter::Identical => report.groups[id].level == MatchLevel::Identical,
                     Filter::Resaved => report.groups[id].level > MatchLevel::Identical,
                     Filter::Videos => kind(id) == Some(MediaKind::Video),
+                    Filter::NotMoved => self.moved.with(|moved| {
+                        moved.as_ref().is_some_and(|moved| {
+                            let files = &report.groups[id].files;
+                            !moved.stayed.is_empty()
+                                && files.iter().any(|f| moved.stayed.contains_key(f))
+                        })
+                    }),
                 })
                 .collect()
         })
@@ -910,6 +929,15 @@ impl Store {
     /// The last clean-up, to say what it did and to undo it.
     pub fn moved(&self) -> Option<Shared<Moved>> {
         self.moved.get()
+    }
+
+    /// Why the last clean-up left `file` where it was, or a kept one under its old name.
+    pub fn stayed(&self, file: FileId) -> Option<Trouble> {
+        self.moved.with(|moved| {
+            let moved = moved.as_ref()?;
+            let why = moved.stayed.get(&file).or_else(|| moved.unnamed.get(&file));
+            why.cloned()
+        })
     }
 
     /// Moves what the plan says, in the background. Nothing while the plan
@@ -988,6 +1016,21 @@ impl Store {
     }
 
     fn after_move(&self, report: &ScanReport, planned: &Planned, moved: Batch, outcome: Report) {
+        // By the paths that were asked for: before `done` takes in the new names.
+        let trouble = |files: &mut dyn Iterator<Item = FileId>| -> HashMap<FileId, Trouble> {
+            if outcome.failed.is_empty() {
+                return HashMap::new();
+            }
+            let why: HashMap<_, _> = outcome.failed.iter().map(|(p, t)| (p, t)).collect();
+            files
+                .filter_map(|id| {
+                    let path = untracked(|| self.path_of(id))?;
+                    Some((id, (*why.get(&path)?).clone()))
+                })
+                .collect()
+        };
+        let stayed = trouble(&mut planned.plan.moves.iter().map(|m| m.file));
+        let unnamed = trouble(&mut planned.plan.renames.iter().map(|r| r.file));
         let mut done = self.done.with_untracked(|d| (**d).clone());
         done.add(report, &planned.plan, &moved);
         self.done.set(Shared::new(done));
@@ -1002,6 +1045,8 @@ impl Store {
             files,
             bytes,
             failed: outcome.failed,
+            stayed,
+            unnamed,
             batch: moved,
         })));
         self.replan();
@@ -1327,7 +1372,9 @@ pub const STAGES: [(Stage, &str); 4] = [
 pub fn filter_counts(store: Store) -> Memo<HashMap<Filter, usize>> {
     computed(move || {
         Filter::ALL
+            .into_iter()
+            .chain([Filter::NotMoved])
             .map(|filter| (filter, store.groups(filter).len()))
-            .into()
+            .collect()
     })
 }

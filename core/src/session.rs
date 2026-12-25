@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use crate::{MatchLevel, ScanReport, scan::ScanOptions};
+use crate::{MatchLevel, ScanReport, Skipped, scan::ScanOptions};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
@@ -35,6 +35,7 @@ pub struct Snapshot {
     /// The last few files read, newest last.
     pub recent: Vec<PathBuf>,
     pub groups: Vec<GroupPreview>,
+    /// How many files were left out: [`Progress::left_out`] has them.
     pub skipped: usize,
 }
 
@@ -46,6 +47,7 @@ pub struct Progress(Arc<Inner>);
 struct Inner {
     cancelled: std::sync::atomic::AtomicBool,
     snapshot: std::sync::Mutex<Snapshot>,
+    left_out: std::sync::Mutex<Vec<Skipped>>,
 }
 
 impl Progress {
@@ -75,6 +77,22 @@ impl Progress {
     /// Changes what [`snapshot`](Self::snapshot) returns. Keep `change` short.
     pub fn update(&self, change: impl FnOnce(&mut Snapshot)) {
         change(&mut self.0.snapshot.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    /// Notes files as left out, and counts them in [`Snapshot::skipped`].
+    pub fn leave_out(&self, files: impl IntoIterator<Item = Skipped>) {
+        let count = {
+            let mut left_out = self.0.left_out.lock().unwrap_or_else(|e| e.into_inner());
+            left_out.extend(files);
+            left_out.len()
+        };
+        self.update(|snapshot| snapshot.skipped = snapshot.skipped.max(count));
+    }
+
+    /// Reads the files left out so far. They are not in the snapshot: a folder
+    /// kept in the cloud has thousands. Keep `read` short.
+    pub fn left_out<T>(&self, read: impl FnOnce(&[Skipped]) -> T) -> T {
+        read(&self.0.left_out.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 

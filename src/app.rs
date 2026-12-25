@@ -13,6 +13,10 @@ use crate::{
     ui::*,
 };
 
+/// Files are being dragged over the window, in context for its pages.
+#[derive(Clone, Copy)]
+pub struct Dragging(pub Signal<bool>);
+
 /// The application's root component.
 #[component]
 pub fn App() -> impl IntoElement {
@@ -92,6 +96,7 @@ fn Shell() -> impl IntoElement {
     // compares one group or looks in the trash folder.
     let reviewing = move || page.get() == Page::Review;
     let dragging = signal(false);
+    provide_context(Dragging(dragging));
     view()
         .flex_1()
         .relative()
@@ -127,7 +132,11 @@ fn Shell() -> impl IntoElement {
             move || store.notice().is_some(),
             move || notice(store),
         ))
-        .child(when(dragging, drop_hint))
+        // The new scan's page shows it in its folder box.
+        .child(when(
+            move || dragging.get() && page.get() != Page::Start,
+            drop_hint,
+        ))
 }
 
 /// The main commands' keys. Each does what its button does.

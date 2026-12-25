@@ -14,6 +14,9 @@ pub struct TextInputProps {
     pub placeholder: Prop<Option<SharedString>>,
     /// What is wrong with the text, shown under it.
     pub error: Prop<Option<SharedString>>,
+    /// Something is wrong with the text, which is said beside the field.
+    #[prop(default)]
+    pub wrong: Prop<bool>,
     #[prop(default)]
     pub disabled: Prop<bool>,
 }
@@ -31,7 +34,8 @@ pub enum TextInputEvent {
 /// A one-line text field, 34 tall. Give it a width.
 #[component]
 pub fn TextInput(props: TextInputProps, cx: Scope<TextInputEvent>) -> impl IntoElement {
-    let wrong = move || props.error.with(Option::is_some);
+    let has_error = move || props.error.with(Option::is_some);
+    let wrong = move || has_error() || props.wrong.get();
     view()
         .gap(px(4.0))
         .child(
@@ -53,7 +57,7 @@ pub fn TextInput(props: TextInputProps, cx: Scope<TextInputEvent>) -> impl IntoE
                 .opacity(move || if props.disabled.get() { 0.45_f32 } else { 1.0 })
                 .focus(focus_ring),
         )
-        .child(when(wrong, move || {
+        .child(when(has_error, move || {
             text(move || props.error.get().unwrap_or_default())
                 .type_caption()
                 .text_color(danger)

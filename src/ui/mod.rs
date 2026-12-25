@@ -10,6 +10,7 @@ mod input;
 mod overlay;
 mod picture;
 mod progress;
+mod sample;
 mod segmented;
 mod tokens;
 
@@ -21,5 +22,6 @@ pub use input::*;
 pub use overlay::*;
 pub use picture::*;
 pub use progress::*;
+pub use sample::*;
 pub use segmented::*;
 pub use tokens::*;

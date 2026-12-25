@@ -9,6 +9,7 @@ use tempfile::TempDir;
 
 use super::*;
 
+mod between;
 mod crash;
 mod moves;
 mod random;

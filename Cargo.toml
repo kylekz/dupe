@@ -1,0 +1,29 @@
+[package]
+name = "dupe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Finds duplicate photos and videos, keeps the best copy and moves the rest to a trash folder"
+
+[workspace]
+members = ["core"]
+
+[dependencies]
+dupe-core = { path = "core" }
+nsh-core = "0.11.0"
+nsh-base = "0.11.0"
+env_logger = "0.11"
+log = "0.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "0.11.0", default-features = false, features = ["svg", "net"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "0.11.0", default-features = false, features = ["svg"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { version = "0.11.0", default-features = false, features = ["svg", "net"] }
+
+[dev-dependencies]
+nsh-engine = "0.11.0"
+nsh-testing = "0.11.0"

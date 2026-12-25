@@ -438,9 +438,9 @@ impl Scan<'_> {
             })
             .collect();
         self.check()?;
-        let pairs = matching::candidates(&prints, &self.cancel);
+        let pairs = matching::candidates(&prints, level, &self.cancel);
         self.check()?;
-        let mut asked: Vec<usize> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
+        let mut asked: Vec<usize> = pairs.iter().flat_map(|&(a, b, _)| [a, b]).collect();
         asked.sort_unstable();
         asked.dedup();
         asked.par_iter().for_each(|&i| {
@@ -452,14 +452,13 @@ impl Scan<'_> {
         let info = |i: usize| self.info(sets[photos[i]][0]);
         let links: Vec<Link> = pairs
             .into_iter()
-            .filter_map(|(a, b)| {
-                let (x, y) = (prints[a].as_ref()?, prints[b].as_ref()?);
-                let level = matching::compare_photos((x, info(a)), (y, info(b)))?;
+            .filter_map(|(a, b, look)| {
+                let two_shots = matching::two_shots(info(a), info(b));
                 Some(Link {
                     a,
                     b,
-                    level,
-                    distance: matching::distance(x, y),
+                    level: matching::with_times(look, info(a), info(b), two_shots)?,
+                    distance: matching::distance(prints[a].as_ref()?, prints[b].as_ref()?),
                 })
             })
             .collect();
@@ -478,8 +477,10 @@ impl Scan<'_> {
             let Some(best) = look(best) else {
                 return Vec::new();
             };
-            let same =
-                |&i: &usize| look(i).is_some_and(|other| matching::same_picture(&best, &other));
+            let same = |&i: &usize| {
+                !self.progress.is_cancelled()
+                    && look(i).is_some_and(|other| matching::same_picture(&best, &other))
+            };
             others.par_iter().copied().filter(same).collect()
         };
         let best = |i: usize| {
@@ -622,9 +623,12 @@ impl Scan<'_> {
             .par_iter()
             .flat_map_iter(|island| {
                 // The best copy first: detail is compared at the smaller size of the two.
+                // Files within 3 % of one size count as equal and stay in order of path, so
+                // that a thousand frames are not read again and again for each other.
                 let mut order = island.clone();
                 order.sort_unstable_by_key(|&i| {
-                    (std::cmp::Reverse(((looks.pixels)(i), file(i).size)), i)
+                    let size = ((file(i).size.max(1) as f64).ln() * 32.0) as u32;
+                    (std::cmp::Reverse(((looks.pixels)(i), size)), i)
                 });
                 let mut free: HashMap<usize, bool> = order.iter().map(|&i| (i, true)).collect();
                 let mut groups = Vec::new();
@@ -641,7 +645,12 @@ impl Scan<'_> {
                     others.sort_unstable();
                     // A real copy is among the nearest. In a folder of a thousand frames
                     // of one film, comparing all with all in detail would take hours.
-                    others.truncate(matching::MOST_COPIES);
+                    let mut asked = [0; 2];
+                    others.retain(|&(_, i)| {
+                        let as_large = (looks.pixels)(i) == (looks.pixels)(hub);
+                        asked[usize::from(as_large)] += 1;
+                        asked[usize::from(as_large)] <= matching::MOST_COPIES
+                    });
                     let others: Vec<usize> = others.into_iter().map(|(_, i)| i).collect();
                     if others.is_empty() {
                         continue;

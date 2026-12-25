@@ -55,8 +55,8 @@ pub(crate) fn about_as_long(lengths: &[(u64, usize)]) -> Vec<LengthPair> {
     pairs
 }
 
-/// The most copies of one picture that are looked for by looks.
-pub(crate) const MOST_COPIES: usize = 24;
+/// The most copies of one picture that are looked for by looks: of its size, and smaller.
+pub(crate) const MOST_COPIES: usize = 12;
 
 /// A BLAKE3 hash of the whole file.
 pub fn content_hash(path: &Path) -> std::io::Result<[u8; 32]> {
@@ -105,12 +105,21 @@ pub(crate) fn pieces_hash(path: &Path) -> io::Result<[u8; 32]> {
 /// Hashes further apart than this are not looked at.
 const HASHES_APART: u32 = 11;
 
-/// The pairs of pictures worth comparing, each once and in order.
+/// The most look-alikes noted for one picture. Only a folder with thousands of frames of
+/// one still scene has more, and all pairs of those would fill the memory.
+const MOST_ALIKE: usize = 200;
+
+/// The pairs of pictures that look the same, or `Similar` if `level` goes that far, each
+/// once and in order. Says nothing about when they were taken.
 ///
 /// A hash is cut into four 16-bit bands. Two hashes at most 11 bits apart have a band
 /// at most 2 bits apart, so looking up each band with every set of 2 bits flipped
 /// finds all such pairs, and touches a tiny part of the others.
-pub(crate) fn candidates(prints: &[Option<Fingerprint>], cancel: &Cancel) -> Vec<(usize, usize)> {
+pub(crate) fn candidates(
+    prints: &[Option<Fingerprint>],
+    level: MatchLevel,
+    cancel: &Cancel,
+) -> Vec<(usize, usize, MatchLevel)> {
     let band = |hash: u64, n: usize| (hash >> (16 * n)) as u16;
     let mut flips: Vec<u16> = vec![0];
     for a in 0..16 {
@@ -132,10 +141,10 @@ pub(crate) fn candidates(prints: &[Option<Fingerprint>], cancel: &Cancel) -> Vec
         .par_iter()
         .enumerate()
         .flat_map_iter(|(i, print)| {
-            let mut found = Vec::new();
             let Some(a) = print.as_ref().filter(|_| !cancel.is_set()) else {
-                return found;
+                return Vec::new();
             };
+            let (mut same, mut near) = (Vec::new(), Vec::new());
             for (n, table) in tables.iter().enumerate() {
                 for flip in &flips {
                     let bucket = &table[usize::from(band(a.hash, n) ^ flip)];
@@ -147,14 +156,26 @@ pub(crate) fn candidates(prints: &[Option<Fingerprint>], cancel: &Cancel) -> Vec
                         let apart = a.hash ^ b.hash;
                         // Found by an earlier band already.
                         let seen = (0..n).any(|m| band(apart, m).count_ones() <= 2);
-                        if apart.count_ones() <= HASHES_APART && !seen && same_shape(a, b, 0.02) {
-                            found.push((i, j as usize));
+                        if apart.count_ones() > HASHES_APART || seen {
+                            continue;
+                        }
+                        let j = j as usize;
+                        if same_look(a, b) {
+                            same.push((distance(a, b), j));
+                        } else if level == MatchLevel::Similar
+                            && near.len() < MOST_ALIKE
+                            && similar(a, b)
+                        {
+                            near.push((i, j, MatchLevel::Similar));
                         }
                     }
                 }
             }
-            found.sort_unstable();
-            found
+            same.sort_unstable();
+            same.truncate(MOST_ALIKE);
+            near.extend(same.into_iter().map(|(_, j)| (i, j, MatchLevel::Resaved)));
+            near.sort_unstable();
+            near
         })
         .collect()
 }
@@ -216,18 +237,32 @@ fn compare(
     b: (&Fingerprint, &MediaInfo),
     two_shots: bool,
 ) -> Option<MatchLevel> {
-    if same_look(a.0, b.0) {
-        return Some(if two_shots {
-            MatchLevel::Similar
-        } else {
-            MatchLevel::Resaved
-        });
-    }
+    let look = if same_look(a.0, b.0) {
+        MatchLevel::Resaved
+    } else if similar(a.0, b.0) {
+        MatchLevel::Similar
+    } else {
+        return None;
+    };
+    with_times(look, a.1, b.1, two_shots)
+}
+
+/// What is left of a `look` once the times are known.
+pub(crate) fn with_times(
+    look: MatchLevel,
+    a: &MediaInfo,
+    b: &MediaInfo,
+    two_shots: bool,
+) -> Option<MatchLevel> {
     let long_between = matches!(
-        (a.1.taken_ms, b.1.taken_ms),
-        (Some(a), Some(b)) if two_shots && a.abs_diff(b) > SECOND_TRY_MS
+        (a.taken_ms, b.taken_ms),
+        (Some(a), Some(b)) if a.abs_diff(b) > SECOND_TRY_MS
     );
-    (!long_between && similar(a.0, b.0)).then_some(MatchLevel::Similar)
+    match look {
+        MatchLevel::Similar if two_shots && long_between => None,
+        _ if two_shots => Some(MatchLevel::Similar),
+        _ => Some(look),
+    }
 }
 
 fn same_look(a: &Fingerprint, b: &Fingerprint) -> bool {

@@ -293,8 +293,14 @@ pub(crate) fn decode(
     }
     let pixels = (size.width as u64).saturating_mul(size.height as u64);
     let per_pixel = match kind {
-        // A progressive JPEG keeps its coefficients; the pixels are made at a reduced scale.
-        Kind::Jpeg => 3,
+        // A progressive JPEG keeps its coefficients; the pixels, twice, are at a reduced scale.
+        Kind::Jpeg => {
+            let long = size.width.max(size.height) as u64;
+            let eighths = [1, 2, 4]
+                .into_iter()
+                .find(|k| long * k >= u64::from(side) * 8);
+            3 + 6 * eighths.unwrap_or(8u64).pow(2) / 64
+        }
         // Decoded tile by tile when it is a grid, whole when it is not.
         Kind::Heif => 6,
         _ => 7,

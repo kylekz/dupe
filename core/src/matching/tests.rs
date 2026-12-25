@@ -379,6 +379,71 @@ fn resaves_match_and_other_pictures_never_do() {
     }
 }
 
+/// Someone who made a face smoother, or sharpened the whole picture, wants both files.
+#[test]
+fn retouching_makes_another_picture() {
+    let folder = Folder::new();
+    let tables = (0..6u64)
+        .into_par_iter()
+        .map(|n| {
+            let image = photo(30 + n, 1.0);
+            let first = folder.look(&format!("{n}.jpg"), &jpeg(&image, 94));
+            let soft = imageops::blur(&image, 1.6);
+            let face = with(&image, |copy| {
+                let (x, y) = (260 + n as u32 * 60, 220 + n as u32 * 40);
+                imageops::replace(
+                    copy,
+                    &imageops::crop_imm(&soft, x, y, 130, 170).to_image(),
+                    x.into(),
+                    y.into(),
+                );
+            });
+            let sharp = imageops::unsharpen(&image, 1.6, 0);
+            [("face", face), ("softer", soft), ("sharper", sharp)]
+                .into_iter()
+                .map(|(kind, other)| {
+                    let other = folder.look(&format!("{n} {kind}.jpg"), &jpeg(&other, 94));
+                    (kind, verdict(&first, &other) == Some(MatchLevel::Resaved))
+                })
+                .collect()
+        })
+        .collect();
+    for (kind, (_, matched)) in count(tables) {
+        assert_eq!(matched, 0, "{kind}");
+    }
+}
+
+/// Saving a noisy picture again takes most of its grain away. A second shot from a tripod,
+/// saved like that, lost the grain too, but what it has left is its own.
+#[test]
+fn a_copy_may_lose_its_grain_but_has_none_of_its_own() {
+    let folder = Folder::new();
+    let tables = (0..6u64)
+        .into_par_iter()
+        .map(|n| {
+            let scene = photo(40 + n, 0.8);
+            let shot = |seed| new_grain(&scene, seed, 4.0);
+            let first = folder.look(&format!("{n}.jpg"), &jpeg(&shot(1), 95));
+            let mut row = Vec::new();
+            for (kind, image) in [("copy", shot(1)), ("shot", shot(2))] {
+                for (name, bytes) in [
+                    ("90.jpg", jpeg(&image, 90)),
+                    ("70.jpg", jpeg(&image, 70)),
+                    ("50.jpg", jpeg(&image, 50)),
+                    ("80.heic", heic(&image, 80)),
+                ] {
+                    let other = folder.look(&format!("{n} {kind} {name}"), &bytes);
+                    row.push((kind, verdict(&first, &other) == Some(MatchLevel::Resaved)));
+                }
+            }
+            row
+        })
+        .collect();
+    let all = count(tables);
+    assert_eq!(all["shot"].1, 0);
+    assert!(all["copy"].1 * 4 >= all["copy"].0 * 3);
+}
+
 #[test]
 fn a_changed_letter_makes_another_page() {
     let folder = Folder::new();
@@ -525,7 +590,9 @@ fn no_near_hash_is_missed() {
         }
     }
     assert!(all.len() > 500);
-    assert_eq!(candidates(&prints, &Cancel::default()), all);
+    let found = candidates(&prints, MatchLevel::Resaved, &Cancel::default());
+    let found: Vec<_> = found.into_iter().map(|(a, b, _)| (a, b)).collect();
+    assert_eq!(found, all);
 }
 
 #[test]

@@ -5,13 +5,14 @@
 //!
 //! 1. A shift, a stretch or a turn is a second shot or a crop. It is measured to a
 //!    hundredth of a pixel from the whole picture at once, so half a pixel is plenty.
-//! 2. A change of brightness, contrast or colour over the whole picture is an edit.
-//!    A change of sharpness is not: programs shrink pictures with different filters.
+//! 2. A change of brightness, contrast or colour over the whole picture is an edit. So is
+//!    a change of sharpness, unless one of the two is smaller: programs shrink pictures
+//!    with different filters.
 //! 3. What remains must be the noise that saving again leaves. How strong that is
 //!    differs from pair to pair, but within one picture it is about the same wherever
-//!    the picture is about as busy. So each small block is held against the others like
-//!    it, and one that stands out is a detail that changed: a face that moved, a word,
-//!    a watermark.
+//!    the picture is about as busy. So each block is held against the others like it, and
+//!    one that stands out is a detail that changed: a face that moved, a word, a watermark.
+//! 4. Two shots of a scene where nothing moved still have grain of their own.
 //!
 //! A picture with too little in it for these steps to mean anything (a blank page, the
 //! inside of a lens cap, the moon) is never said to be the same.
@@ -32,55 +33,65 @@ const MOST_PIXELS: f64 = 750_000.0;
 const THUMBNAIL: u64 = 40_000;
 
 /// What moved further than this, in pixels compared, is another picture whatever else
-/// there is to it. Most shots of a burst are told apart here, at half the work.
+/// there is to it.
 const MOVED: f32 = 0.25;
 
 /// The side of the smallest block, in pixels compared.
 const CELL: usize = 4;
 
-/// Sides of the blocks that must not stand out, in cells, and by how many times.
-const BLOCKS: [(usize, f32); 3] = [(1, 3.6), (2, 2.8), (4, 2.4)];
+/// Sides of the blocks that must not stand out, in cells, and by how many times: in a copy
+/// of the same size, and in one made smaller, where filters differ along fine lines.
+/// The small ones find a word or an eye, the large ones a face made smoother.
+const BLOCKS: [(usize, f32, f32); 5] = [
+    (1, 4.2, 5.4),
+    (2, 3.0, 4.2),
+    (4, 2.6, 3.6),
+    (8, 2.6, 3.1),
+    (16, 2.5, 3.0),
+];
 
 /// What is left between two pictures.
 #[derive(Debug, Default, Clone, Copy)]
-pub(super) struct Difference {
-    /// The smaller picture's width against the larger one's, and how many pixels were compared.
-    pub(super) scale: f32,
-    pub(super) pixels: u32,
+struct Difference {
+    same_size: bool,
+    /// How many pixels were compared, and how wide that is against the smaller picture.
+    pixels: u32,
+    scale: f32,
     /// How far the picture moved anywhere, in pixels compared.
-    pub(super) moved: f32,
+    moved: f32,
     /// Change of contrast (parts) and of brightness (levels).
-    pub(super) contrast: f32,
-    pub(super) brightness: f32,
+    contrast: f32,
+    brightness: f32,
     /// The largest change of brightness among pixels of about one brightness.
-    pub(super) tone: f32,
+    tone: f32,
     /// How bright the first picture is, and how much that varies over large blocks.
-    pub(super) level: f32,
-    pub(super) spread: f32,
+    level: f32,
+    spread: f32,
     /// Change of sharpness: 1 is as much as a light blur.
-    pub(super) sharpness: f32,
+    sharpness: f32,
     /// The typical noise in smooth places (levels), and in busy ones (parts of the texture).
-    pub(super) noise: f32,
-    pub(super) roughness: f32,
-    /// The block that stands out most, against its limit in [`BLOCKS`].
-    pub(super) worst: f32,
-    /// In the smoother places, as variances: what is left between the pictures, and what
-    /// there is to see in the smoother of the two.
-    pub(super) grain: f32,
-    pub(super) fine: f32,
+    noise: f32,
+    roughness: f32,
+    /// By how many times the block that stands out most does, for each of [`BLOCKS`].
+    stands_out: [f32; BLOCKS.len()],
+    /// In the smoother places, as variances: what is left between the pictures, what there
+    /// is to see in the smoother of the two, and how much of that the other one has not.
+    grain: f32,
+    fine: f32,
+    own: f32,
     /// Change of colour: see [`Colour`].
-    pub(super) tint: f32,
-    pub(super) saturation: f32,
-    pub(super) patch: f32,
-    pub(super) spot: f32,
+    tint: f32,
+    saturation: f32,
+    patch: f32,
+    spot: f32,
     /// Of 16 parts of the picture, how many have something in them to compare.
-    pub(super) parts: usize,
+    parts: usize,
     /// It is a page of text, or a screen of it.
-    pub(super) page: bool,
+    page: bool,
     /// File size in bits for each pixel compared, of the smaller file.
-    pub(super) bits: f32,
+    bits: f32,
     /// The smaller file's size against the larger one's.
-    pub(super) even: f32,
+    even: f32,
 }
 
 /// Both pictures at one size.
@@ -94,9 +105,10 @@ struct Pair {
 }
 
 impl Pair {
-    fn new(small: &Picture, large: &Picture) -> Self {
+    /// At most `most` pixels of each.
+    fn new(small: &Picture, large: &Picture, most: f64) -> Self {
         let (w, h) = (f64::from(small.size.0), f64::from(small.size.1));
-        let k = SCALE.min((MOST_PIXELS / (w * h)).sqrt());
+        let k = SCALE.min((most / (w * h)).sqrt());
         let side = |length: f64| ((length * k).round() as usize).max(8 * CELL);
         let (width, height) = (side(w), side(h));
         let a = resample(&small.luma, width, height);
@@ -129,12 +141,15 @@ struct Fit {
     /// Shift right and down, stretch across and down, turn, contrast, brightness, and
     /// two bands of sharpness.
     terms: [f64; TERMS],
+    /// How strong the change of sharpness is over the whole picture, in levels.
+    sharpened: f64,
     /// What they do not explain, for each pixel.
     left: Vec<f32>,
 }
 
 impl Fit {
-    /// Least squares over all pixels. `None` when the picture does not determine it.
+    /// Least squares over every other line, which is plenty. `None` when the picture does
+    /// not determine it.
     fn of(pair: &Pair) -> Option<Self> {
         let (w, h) = (pair.width, pair.height);
         let soft = blurred(&pair.both, w, h);
@@ -161,7 +176,7 @@ impl Fit {
         };
         let mut squares = [[0f64; TERMS]; TERMS];
         let mut change = [0f64; TERMS];
-        for y in 1..h - 1 {
+        for y in (1..h - 1).step_by(2) {
             // A row at a time in single precision, which is much faster and exact enough.
             let mut row = [[0f32; TERMS]; TERMS];
             let mut row_change = [0f32; TERMS];
@@ -182,14 +197,17 @@ impl Fit {
                 change[i] += f64::from(row_change[i]);
             }
         }
+        let counted = (w * h) as f64 / 2.0;
         for i in 0..TERMS {
             // Keeps a term that nothing in the picture speaks for at zero.
-            squares[i][i] += 1e-3 * (w * h) as f64;
+            squares[i][i] += 1e-3 * counted;
             for j in 0..i {
                 squares[i][j] = squares[j][i];
             }
         }
+        let strength = [7, 8].map(|i| squares[i][i] / counted);
         let terms = solve(squares, change)?;
+        let sharpened = terms[7].powi(2) * strength[0] + terms[8].powi(2) * strength[1];
         let small = terms.map(|t| t as f32);
         let mut left = vec![0f32; w * h];
         for y in 1..h - 1 {
@@ -198,15 +216,22 @@ impl Fit {
                 left[y * w + x] = pair.b[y * w + x] - pair.a[y * w + x] - explained;
             }
         }
-        Some(Self { terms, left })
+        Some(Self {
+            terms,
+            sharpened: sharpened.sqrt(),
+            left,
+        })
     }
 
     fn moved(&self) -> f32 {
         self.terms[..5].iter().fold(0f64, |m, t| m.max(t.abs())) as f32
     }
 
+    /// 1 is as much as a light blur. Where there is little to be sharp but grain, losing
+    /// that looks like a blur too, and counts for no more than anyone can see of it.
     fn sharpness(&self) -> f32 {
-        self.terms[7].abs().max(self.terms[8].abs()) as f32
+        let most = self.terms[7].abs().max(self.terms[8].abs());
+        most.min(self.sharpened / 2.4) as f32
     }
 }
 
@@ -379,6 +404,51 @@ impl Blocks {
         }
         Self { across, down, sums }
     }
+
+    /// (texture, difference) of each block, smoothest first.
+    fn by_texture(&self) -> Vec<(f32, f32)> {
+        let blocks = self.sums.iter();
+        let mut order: Vec<_> = blocks.map(|s| (s.texture(), s.unexplained())).collect();
+        order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        order
+    }
+
+    /// By how many times the difference of one block of `side` x `side` cells exceeds what
+    /// is usual in blocks as busy as it.
+    fn stands_out(&self, side: usize) -> f32 {
+        /// Anything below counts as this much, so that nothing is made of the last bit.
+        const FLOOR: f32 = 0.35;
+        // So few of a size say nothing about what is usual.
+        if side * 4 > self.across.min(self.down) {
+            return 0.0;
+        }
+        let mut order = self.of(side, (side / 4).max(1)).by_texture();
+        for (texture, difference) in &mut order {
+            (*texture, *difference) = ((*texture + 1.0).ln(), (*difference + FLOOR).ln());
+        }
+        let parts = (order.len() / 40).clamp(1, 24);
+        let usual: Vec<(f32, f32)> = (0..parts)
+            .map(|p| {
+                let part = &order[order.len() * p / parts..order.len() * (p + 1) / parts];
+                let mut differences: Vec<f32> = part.iter().map(|p| p.1).collect();
+                (part[part.len() / 2].0, median(&mut differences))
+            })
+            .collect();
+        let expected = |texture: f32| {
+            let after = usual.partition_point(|p| p.0 < texture);
+            match (after.checked_sub(1).map(|i| usual[i]), usual.get(after)) {
+                (Some(a), Some(&b)) => a.1 + (b.1 - a.1) * (texture - a.0) / (b.0 - a.0).max(1e-6),
+                // Beyond the busiest, noise keeps growing with the texture.
+                (Some(last), None) => last.1 + (texture - last.0).max(0.0),
+                (None, first) => first.map_or(0.0, |p| p.1),
+            }
+        };
+        let worst = order
+            .iter()
+            .map(|&(texture, difference)| difference - expected(texture))
+            .fold(0f32, f32::max);
+        (worst / 2.0).exp()
+    }
 }
 
 fn median(values: &mut [f32]) -> f32 {
@@ -387,39 +457,6 @@ fn median(values: &mut [f32]) -> f32 {
     }
     let middle = values.len() / 2;
     *values.select_nth_unstable_by(middle, f32::total_cmp).1
-}
-
-/// By how many times the difference of one block exceeds what is usual in blocks as
-/// busy as it. `points` are (texture, difference) of each block; anything below
-/// `floor` counts as that much, so that nothing is made of the last bit.
-fn stands_out(points: &[(f32, f32)], floor: f32) -> f32 {
-    let mut order: Vec<(f32, f32)> = points
-        .iter()
-        .map(|&(texture, difference)| ((texture + 1.0).ln(), (difference + floor).ln()))
-        .collect();
-    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    let parts = (order.len() / 40).clamp(1, 24);
-    let usual: Vec<(f32, f32)> = (0..parts)
-        .map(|p| {
-            let part = &order[order.len() * p / parts..order.len() * (p + 1) / parts];
-            let mut differences: Vec<f32> = part.iter().map(|p| p.1).collect();
-            (part[part.len() / 2].0, median(&mut differences))
-        })
-        .collect();
-    let expected = |texture: f32| {
-        let after = usual.partition_point(|p| p.0 < texture);
-        match (after.checked_sub(1).map(|i| usual[i]), usual.get(after)) {
-            (Some(a), Some(&b)) => a.1 + (b.1 - a.1) * (texture - a.0) / (b.0 - a.0).max(1e-6),
-            // Beyond the busiest, noise keeps growing with the texture.
-            (Some(last), None) => last.1 + (texture - last.0).max(0.0),
-            (None, first) => first.map_or(0.0, |p| p.1),
-        }
-    };
-    let worst = order
-        .iter()
-        .map(|&(texture, difference)| difference - expected(texture))
-        .fold(0f32, f32::max);
-    (worst / 2.0).exp()
 }
 
 /// The brightness of large blocks, and how it changed.
@@ -558,9 +595,18 @@ fn is_page(luma: &Plane) -> bool {
     hard * 100 >= busy * 35
 }
 
+/// Both pictures at one size with a `part` of the most pixels, what a few numbers for the
+/// whole picture explain, and what is left in each cell.
+fn explained(small: &Picture, large: &Picture, part: u32) -> Option<(Pair, Fit, Blocks)> {
+    let pair = Pair::new(small, large, MOST_PIXELS / f64::from(part));
+    let fit = Fit::of(&pair)?;
+    let cells = Blocks::cells(&pair, &fit.left);
+    Some((pair, fit, cells))
+}
+
 /// Everything there is to know about a pair. `None` when they are clearly not the same:
 /// not one shape, or moved; and when one is too small to say anything.
-pub(super) fn difference(a: &Picture, b: &Picture) -> Option<Difference> {
+fn difference(a: &Picture, b: &Picture) -> Option<Difference> {
     let pixels = |p: &Picture| u64::from(p.size.0) * u64::from(p.size.1);
     let (small, large) = if pixels(a) <= pixels(b) {
         (a, b)
@@ -573,29 +619,20 @@ pub(super) fn difference(a: &Picture, b: &Picture) -> Option<Difference> {
     if pixels(small) < pixels(large).min(THUMBNAIL) {
         return None;
     }
-    let pair = Pair::new(small, large);
-    let fit = Fit::of(&pair)?;
+    // Most shots of a burst differ enough to be told apart at a ninth of the pixels.
+    if pixels(small) > MOST_PIXELS as u64 {
+        let (_, fit, cells) = explained(small, large, 9)?;
+        let changed = |&(side, _, limit): &(usize, f32, f32)| cells.stands_out(side) > 1.3 * limit;
+        if fit.moved() > MOVED / 3.0 || BLOCKS[..3].iter().any(changed) {
+            return None;
+        }
+    }
+    let (pair, fit, cells) = explained(small, large, 1)?;
     if fit.moved() > MOVED {
         return None;
     }
-    let cells = Blocks::cells(&pair, &fit.left);
-    let mut worst = 0f32;
-    for (side, limit) in BLOCKS {
-        let blocks = cells.of(side, 1);
-        let points: Vec<(f32, f32)> = blocks
-            .sums
-            .iter()
-            .map(|s| (s.texture(), s.unexplained()))
-            .collect();
-        worst = worst.max(stands_out(&points, 0.35) / limit);
-    }
     let blocks = cells.of(2, 1);
-    let mut order: Vec<(f32, f32)> = blocks
-        .sums
-        .iter()
-        .map(|s| (s.texture(), s.unexplained()))
-        .collect();
-    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let order = blocks.by_texture();
     let smooth = &order[..(order.len() * 3 / 10).max(1)];
     let noise = median(&mut smooth.iter().map(|p| p.1).collect::<Vec<_>>());
     let busy = &order[order.len() * 8 / 10..];
@@ -628,8 +665,9 @@ pub(super) fn difference(a: &Picture, b: &Picture) -> Option<Difference> {
     let tone = tone(&cells.of(4, 4));
     let colour = Colour::of(small, large, &pair);
     Some(Difference {
-        scale: (pixels(small) as f64 / pixels(large) as f64).sqrt() as f32,
+        same_size: small.size == large.size,
         pixels: (pair.width * pair.height) as u32,
+        scale: pair.width as f32 / small.size.0 as f32,
         moved: fit.moved(),
         contrast: tone.contrast,
         brightness: tone.brightness,
@@ -639,9 +677,10 @@ pub(super) fn difference(a: &Picture, b: &Picture) -> Option<Difference> {
         sharpness: fit.sharpness(),
         noise: noise.sqrt(),
         roughness: roughness.sqrt(),
-        worst,
+        stands_out: BLOCKS.map(|(side, ..)| cells.stands_out(side)),
         grain: grain as f32,
         fine: va.min(vb) as f32,
+        own: ((grain - (va - vb).abs()) / 2.0) as f32,
         tint: colour.tint,
         saturation: colour.saturation,
         patch: colour.patch,
@@ -745,18 +784,32 @@ impl Difference {
 
     /// How much is left, for choosing the closest of a few frames.
     fn left(&self) -> f32 {
-        self.worst + self.noise + self.moved + self.brightness.abs()
+        self.worst() + self.noise + self.moved + self.brightness.abs()
+    }
+
+    /// The block that stands out most, against its limit in [`BLOCKS`].
+    fn worst(&self) -> f32 {
+        let blocks = self.stands_out.iter().zip(BLOCKS);
+        blocks.fold(0.0, |worst, (by, (_, limit, _))| worst.max(by / limit))
     }
 
     /// Whether all that is left is what saving a photo again leaves.
     fn is_noise(&self) -> bool {
-        !self.blank() && self.is_still(0.07) && self.worst <= self.limit() && self.grain_is_kept()
+        !self.blank()
+            && self.is_still(0.07)
+            && if self.same_size {
+                // Nothing makes a copy of the same size sharper or softer but a little loss
+                // of the finest detail, of which less is seen the smaller it is compared.
+                self.sharpness <= 0.6 * self.scale && self.worst() <= 1.0 && self.has_no_own_grain()
+            } else {
+                self.sharpness <= 0.6 && self.shrinking_explains_it() && self.grain_is_kept()
+            }
     }
 
     /// The same for a frame of a video. Those are encoded far more roughly, and five
     /// have to match.
     fn is_noise_of_video(&self) -> bool {
-        !self.blank() && self.is_still(MOVED) && self.worst <= 1.9
+        !self.blank() && self.is_still(MOVED) && self.sharpness <= 1.2 && self.worst() <= 1.65
     }
 
     /// Steps 1 and 2: nothing changed over the whole picture.
@@ -765,7 +818,6 @@ impl Difference {
             && self.contrast.abs() <= 0.012
             && self.brightness.abs() <= 1.0
             && self.tone <= 1.8
-            && self.sharpness <= 1.2
             // In the dark, less colour is as much of a change.
             && self.tint <= 0.75 * (self.level / 64.0).clamp(0.3, 1.0)
             && self.saturation.abs() <= 0.06
@@ -773,38 +825,36 @@ impl Difference {
             && self.spot <= 9.0
     }
 
-    fn same_size(&self) -> bool {
-        self.scale > 0.97
+    /// Whether no block stands out more than one does in a copy made smaller. A changed
+    /// detail shows less there, the more so the fewer pixels are left to show it and the
+    /// more noise there is.
+    fn shrinking_explains_it(&self) -> bool {
+        // A digit of small print can change without leaving a trace.
+        !self.page && {
+            let few = (self.pixels as f32 / 400_000.0).sqrt().clamp(0.4, 1.0);
+            let clear = 2.2 / (self.noise + 20.0 * self.roughness).max(0.1);
+            let small = few * clear.clamp(1.0, 1.6);
+            let mut blocks = self.stands_out.iter().zip(BLOCKS);
+            blocks.all(|(&by, (side, _, limit))| by <= if side < 4 { limit * small } else { limit })
+        }
     }
 
-    /// How far a block may stand out. In a copy made smaller a changed detail stands out
-    /// less, the more so the fewer pixels are left to show it and the more noise there is.
-    fn limit(&self) -> f32 {
-        let pixels = self.pixels as f32;
-        if self.same_size() {
-            return (2.0 * (pixels / 150_000.0).sqrt()).clamp(1.0, 2.0);
-        }
-        if self.page {
-            // A digit of small print can change without leaving a trace.
-            return 0.0;
-        }
-        let clear = 2.2 / (self.noise + 20.0 * self.roughness).max(0.1);
-        (1.5 * (pixels / 400_000.0).sqrt()).clamp(0.6, 1.5) * clear.clamp(1.0, 1.6)
+    /// The grain of a photo is new in every shot, and copied by every copy. Saving again
+    /// takes some of it away and rounds the rest, so what is left between the two is mostly
+    /// what the copy lost. Two shots each have grain that the other has not.
+    fn has_no_own_grain(&self) -> bool {
+        // The rounding grows with how much smaller the file became, shows less the smaller
+        // the pictures are compared, and is never much of what the copy still has.
+        let lost = (10.0 * (1.0 - self.even)).max(1.0);
+        let rounding = lost * self.scale.powi(3).max(self.fine / 600.0);
+        self.own <= rounding.min((0.18 * self.fine).max(0.4))
     }
 
-    /// The grain of a photo is new in every shot, and copied by every copy. A copy loses
-    /// it only where its file is too small to hold it, which it is by half for about each
-    /// bit less there is for a pixel.
+    /// The same for a copy made smaller, which has less grain anyway: how much of it can be
+    /// gone depends on how small the file is, by half for about each bit less for a pixel.
     fn grain_is_kept(&self) -> bool {
-        const UNSEEN: f32 = 0.4;
-        // A copy as good as its original is as good as equal to it. Two files of one
-        // size and one weight that differ all over came from the camera that way.
-        if self.same_size() && self.even > 0.85 {
-            return self.grain <= UNSEEN;
-        }
-        let least = if self.same_size() { 0.006 } else { 0.02 };
-        let lost = (1.1 * (-1.15 * (self.bits - 1.2)).exp2()).max(least);
-        self.grain <= (self.fine * lost).max(UNSEEN)
+        let lost = (1.1 * (-1.15 * (self.bits - 1.2)).exp2()).max(0.02);
+        self.grain <= (self.fine * lost).max(0.4)
     }
 }
 

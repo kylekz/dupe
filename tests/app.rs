@@ -98,3 +98,18 @@ fn shortcuts_do_what_the_buttons_do() {
     app.press_key("mod+z").unwrap();
     app.wait_for("Move 10 files").unwrap();
 }
+
+#[test]
+fn a_dropped_folder_starts_a_new_scan_and_the_old_review_is_a_step_back() {
+    let mut app = review();
+    let folder = std::env::temp_dir();
+    let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+    let uri = nsh_core::platform::file_url(&folder.to_string_lossy());
+    app.drop_files("157 MB", vec![uri]).unwrap();
+    app.wait_for("Scanning only reads. You choose what moves afterwards.")
+        .unwrap();
+    assert!(!app.shows("Scan ~/Pictures"), "{name} is the folder now");
+    app.press("All groups").unwrap();
+    app.wait_for("in 10 duplicates, going to ~/Pictures/!trash")
+        .unwrap();
+}

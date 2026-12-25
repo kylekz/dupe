@@ -51,7 +51,7 @@ pub fn dialog<E: IntoElements>(
         let (escape, outside, close) = (on_close.clone(), on_close.clone(), on_close.clone());
         base::dialog()
             .label(title.clone())
-            .on_cancel(move || escape())
+            .on_cancel(escape)
             .child(
                 view()
                     .flex_1()
@@ -65,7 +65,7 @@ pub fn dialog<E: IntoElements>(
                             .bg(scrim)
                             .focusable(false)
                             .accessibility_elements_hidden(true)
-                            .on_press(move || outside()),
+                            .on_press(outside),
                     )
                     .child(
                         view()
@@ -91,7 +91,7 @@ pub fn dialog<E: IntoElements>(
                                             .icon(IconName::Close)
                                             .label("Close")
                                             .quiet(true)
-                                            .on_press(move || close()),
+                                            .on_press(close),
                                     ),
                             )
                             .children(content().into_elements()),

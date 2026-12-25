@@ -465,50 +465,67 @@ fn a_scan_finds_the_copies_and_touches_nothing() {
 }
 
 #[test]
-fn clean_up_scan_again_and_restore_in_every_place() {
-    for index in 0..4 {
-        let world = World::holiday();
-        let place = places(&world)[index].clone();
-        let before = tree(&world.all());
-        let report = world.scan(MatchLevel::Resaved);
-        let plan = world.plan(&report);
-        assert_eq!((plan.moves.len(), plan.undecided), (6, 0), "{plan:?}");
+fn there_and_back_with_a_trash_folder_in_the_scanned_one() {
+    clean_up_scan_again_and_restore(0);
+}
 
-        let (_, done) = world.clean(&report, &plan, &place);
-        assert_eq!(done.failed, [], "{place:?}");
-        assert_nothing_lost(&before, &world.all());
-        // The larger beach has the plain name now.
-        let holiday = holiday();
-        let kept = [
-            ("IMG_0001.png", "IMG_0001.png"),
-            ("2023/beach.jpg", "2023/beach (1).jpg"),
-            ("b/pic.jpg", "b/pic.jpg"),
-            ("c/pic.jpg", "c/pic.jpg"),
-            ("alone.jpg", "alone.jpg"),
-            ("2023/alone.webp", "2023/alone.webp"),
-            ("notes.txt", "notes.txt"),
-            ("notes (1).txt", "notes (1).txt"),
-        ];
-        let mut left = tree(&world.root);
-        left.retain(|name, _| !name.contains("!trash/") && !name.starts_with("Dupes/"));
-        assert_same(
-            &kept
-                .iter()
-                .map(|(now, was)| ((*now).to_string(), holiday[was].clone()))
-                .collect(),
-            &left,
-        );
+#[test]
+fn there_and_back_with_a_trash_folder_beside_each_file() {
+    clean_up_scan_again_and_restore(1);
+}
 
-        // The trash folder may be inside the scanned one; it is not scanned again.
-        let again = world.scan(MatchLevel::Resaved);
-        assert_eq!(groups(&again), [], "{place:?}");
-        assert_eq!(again.scanned, 6, "{place:?}");
+#[test]
+fn there_and_back_with_a_trash_folder_elsewhere() {
+    clean_up_scan_again_and_restore(2);
+}
 
-        world.restore_everything();
-        assert_same(&before, &tree(&world.all()));
-        let again = world.scan(MatchLevel::Resaved);
-        assert_eq!(groups(&again), groups(&report), "{place:?}");
-    }
+#[test]
+fn there_and_back_with_a_trash_folder_chosen_inside_the_scanned_one() {
+    clean_up_scan_again_and_restore(3);
+}
+
+fn clean_up_scan_again_and_restore(place: usize) {
+    let world = World::holiday();
+    let place = places(&world)[place].clone();
+    let before = tree(&world.all());
+    let report = world.scan(MatchLevel::Resaved);
+    let plan = world.plan(&report);
+    assert_eq!((plan.moves.len(), plan.undecided), (6, 0), "{plan:?}");
+
+    let (_, done) = world.clean(&report, &plan, &place);
+    assert_eq!(done.failed, [], "{place:?}");
+    assert_nothing_lost(&before, &world.all());
+    // The larger beach has the plain name now.
+    let holiday = holiday();
+    let kept = [
+        ("IMG_0001.png", "IMG_0001.png"),
+        ("2023/beach.jpg", "2023/beach (1).jpg"),
+        ("b/pic.jpg", "b/pic.jpg"),
+        ("c/pic.jpg", "c/pic.jpg"),
+        ("alone.jpg", "alone.jpg"),
+        ("2023/alone.webp", "2023/alone.webp"),
+        ("notes.txt", "notes.txt"),
+        ("notes (1).txt", "notes (1).txt"),
+    ];
+    let mut left = tree(&world.root);
+    left.retain(|name, _| !name.contains("!trash/") && !name.starts_with("Dupes/"));
+    assert_same(
+        &kept
+            .iter()
+            .map(|(now, was)| ((*now).to_string(), holiday[was].clone()))
+            .collect(),
+        &left,
+    );
+
+    // The trash folder may be inside the scanned one; it is not scanned again.
+    let again = world.scan(MatchLevel::Resaved);
+    assert_eq!(groups(&again), [], "{place:?}");
+    assert_eq!(again.scanned, 6, "{place:?}");
+
+    world.restore_everything();
+    assert_same(&before, &tree(&world.all()));
+    let again = world.scan(MatchLevel::Resaved);
+    assert_eq!(groups(&again), groups(&report), "{place:?}");
 }
 
 /// The trash name changed between two clean-ups. A scan that entered the old one
@@ -866,6 +883,16 @@ fn an_empty_folder_has_no_copies() {
     assert_eq!(world.plan(&report), Plan::default());
 }
 
+/// Tells a watching thread to stop, also when the test fails before it is done:
+/// otherwise the scope would wait for that thread for ever.
+struct StopWhenDropped<'a>(&'a AtomicBool);
+
+impl Drop for StopWhenDropped<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 #[test]
 fn progress_only_goes_forward() {
     let world = World::holiday();
@@ -888,8 +915,9 @@ fn progress_only_goes_forward() {
                 std::thread::yield_now();
             }
         });
+        let stop = StopWhenDropped(&done);
         let report = run_scan(&world.options(MatchLevel::Resaved), &progress);
-        done.store(true, Ordering::Relaxed);
+        drop(stop);
         assert!(report.is_ok());
         watcher.join().expect("progress only goes forward");
     });

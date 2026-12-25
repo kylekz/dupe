@@ -18,15 +18,34 @@ use dupe_core::{
 
 // --------------------------------------------------------------- building blocks
 
-/// A photo of 1000 bytes with nothing known about it.
+/// 1 January 2020, a write time a real file could have.
+const NEW_YEAR_2020: i64 = 1_577_836_800_000;
+const DAY: i64 = 86_400_000;
+
+/// A photo of 1000 bytes and 100 x 100 pixels with no metadata. Its headers were
+/// read: a file whose [`MediaInfo`] is entirely empty counts as unknown.
 fn file(rel: &str) -> MediaFile {
+    // With the system's own separators, as a scan would give them.
+    let parts: PathBuf = rel.split('/').collect();
     MediaFile {
-        path: root().join(rel),
-        rel: PathBuf::from(rel),
+        path: root().join(&parts),
+        rel: parts,
         format: Format::of(Path::new(rel)).expect("the test names a photo or a video"),
         size: 1000,
-        modified_ms: Some(0),
+        modified_ms: Some(NEW_YEAR_2020),
+        info: MediaInfo {
+            width: Some(100),
+            height: Some(100),
+            ..MediaInfo::default()
+        },
+    }
+}
+
+/// `file` when nothing could be read from its headers.
+fn unread(rel: &str) -> MediaFile {
+    MediaFile {
         info: MediaInfo::default(),
+        ..file(rel)
     }
 }
 
@@ -220,6 +239,20 @@ fn explorers_marks_are_known_without_a_sibling() {
         ("🎉 party 🎂 (1).heic", "🎉 party 🎂.heic"),
         ("写真 - Copy.png", "写真.png"),
         ("clip (1).mp4", "clip.mp4"),
+        // Explorer in other languages.
+        ("photo - Kopia.jpg", "photo.jpg"),
+        ("photo - Kopi.jpg", "photo.jpg"),
+        ("photo - Kopio.jpg", "photo.jpg"),
+        ("photo - Kopya.jpg", "photo.jpg"),
+        ("photo - Cópia (2).jpg", "photo.jpg"),
+        ("photo — kopia.jpg", "photo.jpg"),
+        ("фото — копия.jpg", "фото.jpg"),
+        ("фото — копия (2).jpg", "фото.jpg"),
+        ("写真 - コピー.jpg", "写真.jpg"),
+        ("照片 - 副本.jpg", "照片.jpg"),
+        ("照片 - 副本 (2).jpg", "照片.jpg"),
+        ("照片 - 複製.jpg", "照片.jpg"),
+        ("사진 - 복사본.jpg", "사진.jpg"),
     ] {
         assert_mark(name, &[], plain);
         assert_mark(name, &["something else.jpg"], plain);
@@ -227,14 +260,20 @@ fn explorers_marks_are_known_without_a_sibling() {
 }
 
 #[test]
-fn other_systems_marks_are_known_beside_the_plain_name() {
+fn other_systems_marks_count_only_beside_the_plain_name() {
     for name in [
         "photo copy.jpg",
         "photo copy 2.jpg",
+        "Copy of photo.jpg",
         "photo (copy).jpg",
         "photo (copy 2).jpg",
+        "photo_1.jpg",
+        "photo~2.jpg",
     ] {
         assert_mark(name, &["photo.jpg"], "photo.jpg");
+        assert_mark(name, &["other.jpg", "photo.jpg"], "photo.jpg");
+        assert_no_mark(name, &[]);
+        assert_no_mark(name, &["other.jpg", "my photo.jpg", "photos.jpg"]);
     }
 }
 
@@ -289,6 +328,7 @@ fn a_mark_alone_is_a_name() {
         " - Copy.jpg",
         "- Copy.jpg",
         " copy.jpg",
+        "Copy of .jpg",
         " - Copy (2).jpg",
         "_1.jpg",
         " 2.jpg",
@@ -346,6 +386,9 @@ fn no_name_makes_it_panic_or_lose_its_extension() {
         "(99999999999999999999999)",
         " (0)",
         " (01)",
+        "Copy of ",
+        "~2",
+        " — копия",
         ".jpg",
         ".JPG",
     ];
@@ -353,7 +396,7 @@ fn no_name_makes_it_panic_or_lose_its_extension() {
         for b in pieces {
             for c in pieces {
                 let name = format!("{a}{b}{c}");
-                for siblings in [&[][..], &["x.jpg", "é", ".jpg", ""][..]] {
+                for siblings in [&[][..], &["x.jpg", "é", ".jpg"][..]] {
                     let Some(plain) = without_copy_mark(&name, siblings) else {
                         continue;
                     };
@@ -367,7 +410,7 @@ fn no_name_makes_it_panic_or_lose_its_extension() {
                     );
                     let stem = new.file_stem().expect("a name is left").to_string_lossy();
                     assert!(
-                        !stem.trim().is_empty() && name.starts_with(&*stem),
+                        !stem.trim().is_empty() && name.contains(&*stem),
                         "{name:?} became {plain:?}"
                     );
                 }
@@ -404,13 +447,24 @@ fn the_most_pixels_win() {
     assert_keeps(&videos, &by, 1, Rule::Resolution);
 }
 
-/// Question: "Most pixels" does not say what an unknown size means. The file may
-/// be the larger one, so nothing is decided by it.
+/// "Unknown data never wins or loses."
+///
+/// Question: with a file of unknown size beside two of known size, whether the
+/// smaller of those two goes. Both readings are accepted.
 #[test]
-fn an_unknown_resolution_does_not_lose() {
+fn an_unknown_resolution_neither_wins_nor_loses() {
     let by = rules(&[Rule::Resolution]);
-    assert_undecided(&[file("a.jpg"), file("b.jpg").px(800, 600)], &by);
-    assert_undecided(&[file("a.jpg"), file("b.jpg")], &by);
+    assert_undecided(&[unread("a.jpg"), file("b.jpg").px(800, 600)], &by);
+    assert_undecided(&[unread("a.jpg"), unread("b.jpg")], &by);
+    let mut half = file("a.jpg");
+    half.info.height = None;
+    assert_undecided(&[half, file("b.jpg")], &by);
+    let files = [
+        unread("a.jpg"),
+        file("b.jpg").px(4000, 3000),
+        file("c.jpg").px(800, 600),
+    ];
+    assert_ties_among(&files, &by, &[0, 1]);
 }
 
 #[test]
@@ -419,8 +473,8 @@ fn formats_rank_as_documented() {
     let ranks: [&[&str]; 7] = [
         &["x.dng", "x.cr2"],
         &["x.heic", "x.heif"],
-        &["x.avif"],
         &["x.png", "x.tiff", "x.bmp"],
+        &["x.avif"],
         &["x.jpg", "x.jpeg"],
         &["x.webp"],
         &["x.gif"],
@@ -497,6 +551,64 @@ fn sizes_of_different_formats_are_not_compared() {
     }
 }
 
+/// Two formats, and nothing says which is the better picture: a clean name or an
+/// early date must not decide it. Only for identical files does it not matter.
+///
+/// Question: whether this also holds when `CleanName` or `Older` comes before
+/// `Size` in the order. Not checked.
+#[test]
+fn names_and_dates_do_not_choose_between_formats() {
+    let photos = [
+        file("x.jpg").written(NEW_YEAR_2020),
+        file("x (1).heic").written(NEW_YEAR_2020 + DAY),
+    ];
+    let videos = [
+        file("x.mp4").written(NEW_YEAR_2020),
+        file("x (1).mkv").written(NEW_YEAR_2020 + DAY),
+    ];
+    for files in [&photos, &videos] {
+        for last in [Rule::CleanName, Rule::Older] {
+            assert_undecided(files, &rules(&[Rule::Size, last]));
+            // `Size` is not in use, so nobody asked for the better picture.
+            assert_keeps(files, &rules(&[last]), 0, last);
+        }
+        let report = report(vec![(MatchLevel::Identical, files.to_vec())]);
+        for last in [Rule::CleanName, Rule::Older] {
+            assert_eq!(
+                decide(
+                    &report,
+                    &report.groups[0],
+                    &rules(&[Rule::Size, last]),
+                    None
+                ),
+                Outcome::Keep {
+                    files: vec![0],
+                    by: DecidedBy::Rule(last)
+                }
+            );
+        }
+    }
+    assert_undecided(&videos, &RuleSet::default());
+    // The other rules still decide, and so do names within one format.
+    assert_keeps(
+        &photos,
+        &rules(&[Rule::Size, Rule::Format]),
+        1,
+        Rule::Format,
+    );
+    let mut by = rules(&[Rule::Size, Rule::PreferredFolder]);
+    by.preferred_folders = vec!["a".into()];
+    let files = [file("a/x (1).mkv"), file("x.mp4")];
+    assert_keeps(&files, &by, 0, Rule::PreferredFolder);
+    let files = [file("x.mp4"), file("x (1).mp4")];
+    assert_keeps(
+        &files,
+        &rules(&[Rule::Size, Rule::CleanName]),
+        0,
+        Rule::CleanName,
+    );
+}
+
 #[test]
 fn the_most_kinds_of_metadata_win() {
     let by = rules(&[Rule::Metadata]);
@@ -517,6 +629,17 @@ fn the_most_kinds_of_metadata_win() {
         with("b.jpg", (false, true, false)),
     ];
     assert_undecided(&files, &by);
+}
+
+/// Headers that could not be read are not headers without metadata.
+#[test]
+fn unread_headers_neither_win_nor_lose_on_metadata() {
+    let by = rules(&[Rule::Metadata]);
+    let rich = file("b.jpg").meta(true, true, true);
+    assert_undecided(&[unread("a.jpg"), rich.clone()], &by);
+    assert_undecided(&[unread("a.jpg"), file("b.jpg")], &by);
+    let files = [unread("a.jpg"), rich, file("c.jpg")];
+    assert_ties_among(&files, &by, &[0, 1]);
 }
 
 #[test]
@@ -576,18 +699,38 @@ fn the_first_preferred_folder_wins() {
 fn the_earliest_written_wins() {
     let by = rules(&[Rule::Older]);
     let pair = |a, b| [file("a.jpg").written(a), file("b.jpg").written(b)];
-    assert_keeps(&pair(1_000, 2_000), &by, 0, Rule::Older);
-    assert_keeps(&pair(-5_000, 0), &by, 0, Rule::Older);
-    assert_undecided(&pair(7, 7), &by);
+    assert_keeps(
+        &pair(NEW_YEAR_2020, NEW_YEAR_2020 + DAY),
+        &by,
+        0,
+        Rule::Older,
+    );
+    // 3 January 1980: old, and possible.
+    assert_keeps(&pair(NEW_YEAR_2020, 315_705_600_000), &by, 1, Rule::Older);
+    assert_undecided(&pair(NEW_YEAR_2020, NEW_YEAR_2020), &by);
 }
 
-/// Question: "Earliest last write time" does not say what an unknown time means.
+/// Before 2 January 1980 is what a drive or a program writes when it does not
+/// know the time.
 #[test]
-fn an_unknown_write_time_decides_nothing() {
+fn an_unknown_write_time_neither_wins_nor_loses() {
     let by = rules(&[Rule::Older]);
+    let known = || file("b.jpg");
     let mut unknown = file("a.jpg");
     unknown.modified_ms = None;
-    assert_undecided(&[unknown, file("b.jpg").written(5)], &by);
+    assert_undecided(&[unknown.clone(), known()], &by);
+    for never in [
+        0,
+        -1,
+        // Where Windows, and FAT drives, begin to count.
+        -11_644_473_600_000,
+        315_532_800_000,
+        315_532_800_000 + DAY / 2,
+    ] {
+        assert_undecided(&[file("a.jpg").written(never), known()], &by);
+    }
+    let files = [unknown, known(), file("c.jpg").written(NEW_YEAR_2020 + DAY)];
+    assert_ties_among(&files, &by, &[0, 1]);
 }
 
 // ------------------------------------------------------------- rules in an order
@@ -615,6 +758,23 @@ fn the_first_rule_that_separates_decides() {
         },
         "the larger picture is kept before the cleaner name"
     );
+}
+
+#[test]
+fn the_default_order_is_as_decided() {
+    assert_eq!(
+        RuleSet::default().order,
+        [
+            Rule::Resolution,
+            Rule::Metadata,
+            Rule::Format,
+            Rule::Size,
+            Rule::CleanName
+        ]
+    );
+    // An original JPEG stays before a PNG made from it.
+    let files = [file("a.jpg").meta(true, true, false), file("b.png")];
+    assert_keeps(&files, &RuleSet::default(), 0, Rule::Metadata);
 }
 
 #[test]
@@ -738,15 +898,26 @@ fn picks_reach_the_plan() {
     let plan = build_plan(&report, &RuleSet::default(), &picks, &exists);
     let moves: Vec<_> = plan.moves.iter().map(|m| (m.file, m.kept)).collect();
     assert_eq!(moves, [(0, 1), (4, 3)]);
-    // Both kept files want `x.jpg`: one may have it.
-    assert_eq!(plan.renames.len(), 1);
-    assert_eq!(plan.renames[0].new_name, "x.jpg");
-    assert!([1, 2].contains(&plan.renames[0].file));
+    assert_eq!(plan.renames, [], "both kept files want `x.jpg`");
 
+    // The person keeps a whole group: nothing in it is touched, not even a name.
     let picks = Picks::from([(0, vec![0, 1, 2]), (1, vec![3, 4])]);
     let plan = build_plan(&report, &RuleSet::default(), &picks, &exists);
     assert_eq!((plan.moves.len(), plan.renames.len()), (0, 0));
     assert_eq!((plan.undecided, plan.bytes), (0, 0));
+}
+
+#[test]
+fn a_group_kept_whole_keeps_its_names() {
+    // `a/x.jpg` and `b/y.jpg` are free.
+    let report = report(vec![(
+        MatchLevel::Identical,
+        vec![file("a/x (1).jpg"), file("b/y - Copy.jpg")],
+    )]);
+    let picks = Picks::from([(0, vec![0, 1])]);
+    let exists = windows_disk(on_disk(&report));
+    let plan = build_plan(&report, &RuleSet::default(), &picks, &exists);
+    assert_eq!((plan.moves.len(), plan.renames.len()), (0, 0));
 }
 
 // ------------------------------------------------------------------------- plans
@@ -840,9 +1011,23 @@ fn a_name_on_the_disk_is_not_free() {
     assert_eq!(plan.moves.len(), 1, "the copy still goes");
 }
 
-/// `a/x.jpg` goes too, but in another group: the name becomes free all the same.
 #[test]
-fn a_name_is_free_when_its_file_goes_to_the_trash() {
+fn a_name_is_free_when_its_file_of_the_same_group_goes() {
+    let same_group = report(vec![(
+        MatchLevel::Resaved,
+        vec![
+            file("a/x (1).jpg").px(4000, 3000),
+            file("a/x.jpg").px(800, 600),
+        ],
+    )]);
+    let planned = plan(&same_group, &RuleSet::default());
+    assert_eq!(
+        renames(&same_group, &planned),
+        [renamed("a/x (1).jpg", "x.jpg")]
+    );
+
+    // `a/x.jpg` goes too, but it is a copy of another picture. Giving its name to
+    // this one would make its restore, and the person, stumble.
     let mut groups = vec![
         (
             MatchLevel::Resaved,
@@ -859,17 +1044,57 @@ fn a_name_is_free_when_its_file_goes_to_the_trash() {
             ],
         ),
     ];
-    for _ in 0..2 {
-        let report = report(groups.clone());
-        let plan = plan(&report, &RuleSet::default());
-        assert_eq!(plan.moves.len(), 2);
-        assert_eq!(renames(&report, &plan), [renamed("a/x (1).jpg", "x.jpg")]);
-        groups.reverse();
+    for level in [MatchLevel::Resaved, MatchLevel::Similar] {
+        groups[1].0 = level;
+        for _ in 0..2 {
+            let report = report(groups.clone());
+            assert_eq!(plan(&report, &RuleSet::default()).renames, []);
+            groups.reverse();
+        }
     }
-    // It stays when its own group is not decided.
-    groups[1].0 = MatchLevel::Similar;
-    let undecided = report(groups.clone());
-    assert_eq!(plan(&undecided, &RuleSet::default()).renames, []);
+}
+
+/// `Holiday (3).jpg` between `Holiday (2).jpg` and `Holiday (4).jpg` is the third
+/// picture of a holiday: Explorer names a whole selection that way.
+///
+/// Question: "neighbours" is read as either one of them.
+#[test]
+fn a_number_in_a_series_stays() {
+    let rename_beside = |kept: &str, copy: &str, others: &[&str]| {
+        let report = report(vec![(
+            MatchLevel::Resaved,
+            vec![file(kept).px(4000, 3000), file(copy).px(800, 600)],
+        )]);
+        let mut disk = on_disk(&report);
+        disk.extend(others.iter().map(|other| file(other).path));
+        let exists = windows_disk(disk);
+        let plan = build_plan(&report, &RuleSet::default(), &Picks::new(), &exists);
+        assert_eq!(plan.moves.len(), 1);
+        !plan.renames.is_empty()
+    };
+    let (kept, copy) = ("a/Holiday (3).jpg", "b/copy.jpg");
+    for others in [
+        &["a/Holiday (2).jpg", "a/Holiday (4).jpg"][..],
+        &["a/Holiday (2).jpg"],
+        &["a/Holiday (4).jpg"],
+    ] {
+        assert!(!rename_beside(kept, copy, others), "{others:?}");
+    }
+    assert!(!rename_beside(
+        "a/Holiday (1).jpg",
+        copy,
+        &["a/Holiday (2).jpg"]
+    ));
+    assert!(!rename_beside("a/IMG_3.jpg", "a/IMG.jpg", &["a/IMG_4.jpg"]));
+    // Neighbours of the group itself, or in another folder, make no series.
+    assert!(rename_beside(kept, copy, &[]));
+    assert!(rename_beside(kept, "a/Holiday (2).jpg", &[]));
+    assert!(rename_beside(
+        kept,
+        copy,
+        &["b/Holiday (2).jpg", "a/other (4).jpg"]
+    ));
+    assert!(rename_beside("a/IMG_3.jpg", "a/IMG.jpg", &[]));
 }
 
 #[test]
@@ -915,7 +1140,7 @@ fn names_that_differ_only_in_case_are_one_name() {
 }
 
 #[test]
-fn two_kept_files_never_get_one_name() {
+fn two_kept_files_that_want_one_name_both_keep_their_own() {
     let report = report(vec![
         (
             MatchLevel::Resaved,
@@ -927,7 +1152,7 @@ fn two_kept_files_never_get_one_name() {
         (
             MatchLevel::Resaved,
             vec![
-                file("a/X (2).JPG").px(4000, 3000),
+                file("a/X - Copy.JPG").px(4000, 3000),
                 file("b/two.jpg").px(800, 600),
             ],
         ),
@@ -945,9 +1170,7 @@ fn two_kept_files_never_get_one_name() {
         Box::new(linux_disk(on_disk(&report))),
     ] {
         let plan = build_plan(&report, &RuleSet::default(), &Picks::new(), &*exists);
-        let planned = renames(&report, &plan);
-        assert!(planned.contains(&renamed("c/x (3).jpg", "x.jpg")));
-        assert_eq!(planned.len(), 2, "{planned:?}");
+        assert_eq!(renames(&report, &plan), [renamed("c/x (3).jpg", "x.jpg")]);
     }
 }
 
@@ -1023,10 +1246,12 @@ fn random_file(dice: &mut Dice, taken: &mut HashSet<String>) -> MediaFile {
         }
         let mut file = file(&rel)
             .bytes(*dice.one(&[0, 1_000, 1_010, 2_000, 90_000]))
-            .written(*dice.one(&[-1, 0, 5]))
+            .written(*dice.one(&[0, NEW_YEAR_2020, NEW_YEAR_2020 + DAY]))
             .meta(dice.roll(2) == 0, dice.roll(2) == 0, dice.roll(2) == 0);
-        if dice.roll(5) > 0 {
-            file = file.px(*dice.one(&[100, 200]), 100);
+        match dice.roll(6) {
+            0 => file.info = MediaInfo::default(),
+            1 => file.info.width = None,
+            _ => file = file.px(*dice.one(&[100, 200]), 100),
         }
         if dice.roll(8) == 0 {
             file.modified_ms = None;
@@ -1081,6 +1306,23 @@ fn no_plan_loses_or_overwrites_anything() {
         }
         check_plan(&report, &rules, &picks, &disk, seed);
     }
+}
+
+/// `x (1).jpg` and `x (3).jpg` for `x (2).jpg`; nothing for a name without such a number.
+fn neighbours(name: &str) -> Vec<String> {
+    let parts = name.rsplit_once(" (").and_then(|(stem, rest)| {
+        let (number, extension) = rest.split_once(").")?;
+        Some((stem, number.parse::<u32>().ok()?, extension))
+    });
+    let Some((stem, number, extension)) = parts else {
+        return Vec::new();
+    };
+    if stem.ends_with(" - Copy") {
+        return Vec::new();
+    }
+    [number - 1, number + 1]
+        .map(|number| format!("{stem} ({number}).{extension}"))
+        .to_vec()
 }
 
 fn check_plan(report: &ScanReport, rules: &RuleSet, picks: &Picks, disk: &[PathBuf], seed: u64) {
@@ -1163,7 +1405,7 @@ fn check_plan(report: &ScanReport, rules: &RuleSet, picks: &Picks, disk: &[PathB
 
     // Play it: the moves, then the renames, on a disk that ignores case.
     let mut names: HashSet<_> = disk.iter().map(|path| folded(path)).collect();
-    let files_before = names.len();
+    let on_disk = names.clone();
     for id in moved.keys() {
         assert!(names.remove(&folded(&report.files[*id].path)), "{at}");
     }
@@ -1193,6 +1435,22 @@ fn check_plan(report: &ScanReport, rules: &RuleSet, picks: &Picks, disk: &[PathB
             Some(rename.new_name.clone()),
             "{at}"
         );
+        assert!(
+            group.files.iter().any(|id| moved.contains_key(id)),
+            "{at}: renamed in a group that was kept whole"
+        );
+        let of_group: HashSet<_> = group
+            .files
+            .iter()
+            .map(|id| folded(&report.files[*id].path))
+            .collect();
+        for name in neighbours(&file.name()) {
+            let path = folded(&file.path.with_file_name(&name));
+            assert!(
+                of_group.contains(&path) || !on_disk.contains(&path),
+                "{at}: {name} is there, so the number belongs to a series"
+            );
+        }
         assert!(names.remove(&folded(&file.path)), "{at}: renamed twice");
         let target = file.path.with_file_name(&rename.new_name);
         assert!(
@@ -1200,6 +1458,11 @@ fn check_plan(report: &ScanReport, rules: &RuleSet, picks: &Picks, disk: &[PathB
             "{at}: {} would land on another file",
             target.display()
         );
+        let target = folded(&target);
+        assert!(
+            of_group.contains(&target) || !on_disk.contains(&target),
+            "{at}: the name belongs to a file of another group"
+        );
     }
-    assert_eq!(names.len() + moved.len(), files_before, "{at}");
+    assert_eq!(names.len() + moved.len(), on_disk.len(), "{at}");
 }

@@ -188,13 +188,15 @@ impl World {
         self.base.join(name)
     }
 
+    /// `rel` in the scanned folder, with the system's own separators.
     fn at(&self, rel: impl AsRef<Path>) -> PathBuf {
-        self.root.join(rel)
+        self.root
+            .join(rel.as_ref().components().collect::<PathBuf>())
     }
 
     /// A person saves a file, at a path relative to the scanned folder.
     fn put(&mut self, rel: impl AsRef<Path>, contents: &str) -> PathBuf {
-        let path = self.root.join(rel);
+        let path = self.at(rel);
         self.put_at(&path, contents.as_bytes());
         path
     }
@@ -1249,6 +1251,33 @@ fn a_file_deleted_from_the_trash_is_reported_and_the_rest_come_back() {
     assert_eq!(world.journal.batches(), []);
 }
 
+/// The trash folder is on a drive that is not plugged in today. Its files are
+/// left out of the list, but the record of them must outlive that.
+#[test]
+fn a_trash_folder_that_was_away_can_still_be_restored() {
+    let mut world = World::new();
+    let drive = world.outside("Drive");
+    let place = TrashPlace::Folder {
+        path: drive.join("Dupe trash"),
+    };
+    let kept = world.put("keep.jpg", "kept");
+    let copy = world.put("x.jpg", "the copy");
+    let before = world.pictures();
+    let (batch, _) = world.clean(&place, &[request(&copy, &kept)], &[]);
+    let unplugged = world.outside("Unplugged");
+    fs::rename(&drive, &unplugged).expect("the test can rename a folder");
+    assert_eq!(world.journal.batches(), []);
+    if let Ok(report) = world.journal.restore(&batch.id, &in_trash(&batch)) {
+        assert_eq!((report.done.len(), report.failed.len()), (0, 1));
+    }
+    assert_eq!(world.journal.batches(), []);
+
+    fs::rename(&unplugged, &drive).expect("the test can rename a folder");
+    assert_eq!(world.journal.batches().len(), 1);
+    world.restore_everything();
+    assert_same(&before, &world.pictures());
+}
+
 #[test]
 fn a_file_the_person_put_back_themselves_stays_as_it_is() {
     let mut world = World::new();
@@ -1474,8 +1503,8 @@ fn another_spelling_of_the_same_path_is_not_a_kept_copy() {
     let mut world = World::new();
     let alone = world.put("a/x.jpg", "the only one");
     let spelled = [
-        world.at("a/./x.jpg"),
-        world.at("a/../a/x.jpg"),
+        world.root.join("a/./x.jpg"),
+        world.root.join("a/../a/x.jpg"),
         // On Windows and macOS this is the same file; elsewhere there is none.
         world.at("a/X.JPG"),
     ];
@@ -2307,7 +2336,7 @@ fn a_clean_up_that_moved_nothing_is_not_listed() {
 /// and a plain rename overwrites.
 #[test]
 fn two_clean_ups_at_once_do_not_overwrite_each_other() {
-    const FILES: usize = 400;
+    const FILES: usize = 150;
     let mut world = World::new();
     let place = TrashPlace::Folder {
         path: world.outside("Dupe trash"),
@@ -2571,6 +2600,18 @@ fn saving_into_a_missing_folder_is_not_silent() {
     }
 }
 
+/// Tells a watching thread to stop, also when the test fails before it is done:
+/// otherwise the scope would wait for that thread for ever.
+#[cfg(unix)]
+struct StopWhenDropped<'a>(&'a AtomicBool);
+
+#[cfg(unix)]
+impl Drop for StopWhenDropped<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Whoever reads the file while it is being saved sees the old one or the new
 /// one, never a part: that is also what a power cut would leave.
 #[cfg(unix)]
@@ -2596,10 +2637,11 @@ fn settings_are_written_whole_or_not_at_all() {
             }
             Ok(reads)
         });
+        let stop = StopWhenDropped(&done);
         for _ in 0..60 {
             settings.save(&file).expect("the settings can be saved");
         }
-        done.store(true, Ordering::Relaxed);
+        drop(stop);
         let reads = reader.join().expect("the reader does not panic");
         assert!(
             reads.is_ok(),

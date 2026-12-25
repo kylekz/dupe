@@ -360,6 +360,8 @@ impl DemoEngine {
                     size: file(m.file).size,
                     modified_ms: None,
                     kept: file(m.kept).path.clone(),
+                    kept_size: file(m.kept).size,
+                    kept_modified_ms: None,
                 })
                 .collect();
             let renames: Vec<_> = plan

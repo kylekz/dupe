@@ -1,14 +1,16 @@
 //! Real files in temporary folders, with faults and crashes put in at every step.
 
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
 
 use tempfile::TempDir;
 
-use super::*;
+use super::{place::*, *};
 
+mod between;
 mod crash;
 mod moves;
 mod random;
@@ -194,14 +196,18 @@ fn folders(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// What a scan would ask for.
+/// What a scan would ask for. Without a kept file, as if it had looked like `path`.
 fn ask(path: &Path, kept: &Path) -> MoveRequest {
     let meta = fs::metadata(path).unwrap();
+    let of_kept = fs::metadata(kept).unwrap_or_else(|_| meta.clone());
+    let modified_ms = |meta: &fs::Metadata| meta.modified().ok().map(disk::to_ms);
     MoveRequest {
         path: path.to_path_buf(),
         size: meta.len(),
-        modified_ms: meta.modified().ok().map(disk::to_ms),
+        modified_ms: modified_ms(&meta),
         kept: kept.to_path_buf(),
+        kept_size: of_kept.len(),
+        kept_modified_ms: modified_ms(&of_kept),
     }
 }
 

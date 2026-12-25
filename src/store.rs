@@ -995,6 +995,8 @@ impl Store {
                 size: report.files[m.file].size,
                 modified_ms: report.files[m.file].modified_ms,
                 kept: path(m.kept),
+                kept_size: report.files[m.kept].size,
+                kept_modified_ms: report.files[m.kept].modified_ms,
             })
             .collect();
         let renames: Vec<_> = planned
@@ -1520,6 +1522,9 @@ pub fn reason(trouble: &Trouble) -> SharedString {
         Trouble::InUse => "Another program has it open. Close it there and try again.".into(),
         Trouble::Changed => "It changed since the scan. Scan again to include it.".into(),
         Trouble::KeptMissing => "The copy to keep is no longer there, so this one stayed.".into(),
+        Trouble::KeptChanged => {
+            "The copy to keep has changed since the scan, so this one stayed. Scan again.".into()
+        }
         Trouble::NoPermission => "You don’t have permission to move it.".into(),
         Trouble::DiskFull => "The drive of the trash folder is full.".into(),
         Trouble::Other(what) => what.clone().into(),

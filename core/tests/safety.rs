@@ -8,10 +8,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+#[cfg(unix)]
+use std::sync::atomic::AtomicBool;
 
 use dupe_core::{
     MatchLevel,
@@ -107,11 +111,15 @@ fn set_modified(path: &Path, seconds: u64) {
 
 /// What a scan would have noted about `path` just now.
 fn request(path: &Path, kept: &Path) -> MoveRequest {
+    let size = fs::metadata(path).expect("the file is there").len();
     MoveRequest {
         path: path.to_path_buf(),
-        size: fs::metadata(path).expect("the file is there").len(),
+        size,
         modified_ms: modified_ms(path),
         kept: kept.to_path_buf(),
+        // Where a test has no kept file, as if the scan had seen one.
+        kept_size: fs::metadata(kept).map_or(size, |meta| meta.len()),
+        kept_modified_ms: modified_ms(kept),
     }
 }
 
@@ -1064,12 +1072,8 @@ fn a_rename_never_lands_on_a_file_that_did_not_move() {
     let (batch, report) = world.clean(&TrashPlace::default(), &[stale], &[rename(&kept, "x.jpg")]);
     assert_same(&before, &world.pictures());
     assert_eq!(batch.renamed, []);
-    // Question: the contract does not say that a failed rename is in the report.
-    assert!(
-        report.failed.iter().any(|(path, _)| *path == kept),
-        "nobody is told that {} kept its name: {report:?}",
-        kept.display()
-    );
+    // The line about the file that has the name says why; the kept one needs none.
+    assert_eq!(report.failed, [(plain, Trouble::Changed)]);
 }
 
 #[test]
@@ -1294,9 +1298,6 @@ fn a_file_the_person_put_back_themselves_stays_as_it_is() {
 
 /// The person emptied the trash folder, and something else put a file of the
 /// same name there. It is not the file this clean-up moved.
-///
-/// Question: the contract only says "entries whose trashed file is gone are left
-/// out". `Entry::size` is there to tell, so it is read as "gone or another file".
 #[test]
 fn another_file_at_the_trashed_path_is_not_restored() {
     let mut world = World::new();
@@ -1312,6 +1313,7 @@ fn another_file_at_the_trashed_path_is_not_restored() {
         "a stranger came back as {}: {report:?}",
         copy.display()
     );
+    assert_eq!(report.failed, [(place, Trouble::Changed)]);
 }
 
 #[test]
@@ -2175,22 +2177,23 @@ fn a_crash_in_the_middle_loses_nothing() {
     }
 }
 
-/// Rewrites the record of the only clean-up, as a crash would have left it.
-fn rewrite_record(journal: &Journal, change: impl FnOnce(&mut Batch)) {
+/// Sets the only entry of the only clean-up back to "planned", as a crash
+/// between the move and the last write of the record would have left it. There is
+/// one JSON file for each clean-up; this knows no more of it than that.
+fn as_if_cut_short(journal: &Journal) {
     let records: Vec<_> = tree(journal.dir())
         .into_iter()
-        .filter_map(|(rel, bytes)| Some((rel, serde_json::from_slice::<Batch>(&bytes).ok()?)))
+        .filter(|(rel, _)| rel.extension().is_some_and(|e| e == "json"))
         .collect();
-    let [(rel, batch)] = &records[..] else {
+    let [(rel, bytes)] = &records[..] else {
         panic!("one clean-up, one JSON file: {records:?}");
     };
-    let mut batch = batch.clone();
-    change(&mut batch);
-    fs::write(
-        journal.dir().join(rel),
-        serde_json::to_vec(&batch).expect("a batch is JSON"),
-    )
-    .expect("the test can write the journal");
+    let text = String::from_utf8(bytes.clone()).expect("the record is JSON");
+    let state = |state| serde_json::to_string(&state).expect("a state is JSON");
+    let (now, before) = (state(EntryState::InTrash), state(EntryState::Planned));
+    assert_eq!(text.matches(&now).count(), 1, "{text}");
+    fs::write(journal.dir().join(rel), text.replace(&now, &before))
+        .expect("the test can write the journal");
 }
 
 #[test]
@@ -2200,9 +2203,7 @@ fn a_planned_entry_is_found_when_its_file_did_move() {
     let copy = world.put("x.jpg", "the copy");
     let before = world.pictures();
     world.clean(&TrashPlace::default(), &[request(&copy, &kept)], &[]);
-    rewrite_record(&world.journal, |batch| {
-        batch.entries[0].state = EntryState::Planned;
-    });
+    as_if_cut_short(&world.journal);
     let listed = world.journal.batches();
     assert_eq!(listed.len(), 1);
     let paths: Vec<_> = listed[0]
@@ -2226,9 +2227,7 @@ fn half_a_copy_never_replaces_the_original() {
     let place = trashed(&batch, &copy);
     world.move_by_hand(&place, &copy);
     world.put_at(&place, b"the whole");
-    rewrite_record(&world.journal, |batch| {
-        batch.entries[0].state = EntryState::Planned;
-    });
+    as_if_cut_short(&world.journal);
     world.restore_everything();
     let _ = world.journal.restore(&batch.id, &[place]);
     world.check_no_extra_copies();
@@ -2373,9 +2372,19 @@ fn two_clean_ups_at_once_do_not_overwrite_each_other() {
                     }
                 };
                 wait(0);
-                journal
-                    .execute(root, place, moves, &[], &mut wait)
-                    .expect("the journal can be written");
+                loop {
+                    match journal.execute(root, place, moves, &[], &mut wait) {
+                        // One at a time is a right answer too, as long as the
+                        // one that is sent away has moved nothing yet.
+                        Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                            assert!(moves.iter().all(|request| request.path.exists()));
+                        }
+                        result => {
+                            result.expect("the journal can be written");
+                            break;
+                        }
+                    }
+                }
             });
         }
     });
@@ -2512,8 +2521,11 @@ fn settings_come_back_as_they_were_saved() {
                 path: dir.path().join("Dupe trash")
             }
         );
-        // A folder never seen starts from the one used last.
-        assert_eq!(loaded.of(&dir.path().join("New")), chosen("!trash"));
+        // A folder never seen starts from the one used last. The preferred
+        // folders are in that one, so they do not go along.
+        let mut start = chosen("!trash");
+        start.rules.preferred_folders.clear();
+        assert_eq!(loaded.of(&dir.path().join("New")), start);
     }
     let names: Vec<_> = tree(dir.path()).into_keys().collect();
     assert_eq!(

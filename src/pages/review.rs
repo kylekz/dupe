@@ -43,6 +43,7 @@ pub fn Review() -> impl IntoElement {
                             .flex_shrink(1.0)
                             .truncate(),
                     )
+                    // Gives way before the folder does.
                     .child(
                         text(move || {
                             let found = store.report(|r| (r.groups.len(), r.scanned));
@@ -53,7 +54,9 @@ pub fn Review() -> impl IntoElement {
                                 format::plural(files, "file")
                             )
                         })
-                        .flex_none()
+                        .flex_shrink(1000.0)
+                        .min_w(px(0.0))
+                        .truncate()
                         .text_color(muted),
                     ),
             )

@@ -2,8 +2,9 @@
 //!
 //! `DUPE_DEMO=review cargo run`, with `start`, `scanning`, `review`,
 //! `moved` (the review after its files moved), `stuck` (some of them could
-//! not), `many` (a review of 5,000 groups), `none` (no duplicates), `compare`,
-//! `trash` or `gallery`; add `,dark` or `,light` for an appearance.
+//! not), `thousands` (of groups), `none` (no duplicates), `compare`,
+//! `trash` or `gallery`; add `,dark` or `,light` for an appearance and `,200%`
+//! for a text size.
 //!
 //! [`DemoEngine`] answers in place of `dupe_core` and never touches a file.
 //! What it decides is a stand-in, good enough for the sample groups only.
@@ -35,6 +36,7 @@ use crate::store::{Engine, Page, Store};
 pub struct Demo {
     page: String,
     appearance: Option<Appearance>,
+    text: Option<f32>,
 }
 
 /// The demo asked for in the environment, if any.
@@ -43,12 +45,20 @@ pub fn requested() -> Option<Demo> {
     let mut demo = Demo {
         page: "review".into(),
         appearance: None,
+        text: None,
     };
     for word in asked.split(',').map(str::trim) {
         match word {
             "dark" => demo.appearance = Some(Appearance::Dark),
             "light" => demo.appearance = Some(Appearance::Light),
             "" => {}
+            size if size.ends_with('%') => {
+                demo.text = size
+                    .trim_end_matches('%')
+                    .parse()
+                    .ok()
+                    .map(|n: f32| n / 100.0);
+            }
             page => demo.page = page.to_owned(),
         }
     }
@@ -67,10 +77,13 @@ impl Demo {
         if let Some(appearance) = self.appearance {
             set_color_scheme(appearance);
         }
+        if self.text.is_some() {
+            set_font_scale(self.text);
+        }
         match self.page.as_str() {
             "start" => {}
             "scanning" => store.pose_scan(half_way(), 110),
-            "many" => store.show(many(5_000)),
+            "thousands" => store.show(thousands(5_000)),
             "none" => store.show(ScanReport {
                 root: root(),
                 scanned: 11_380,
@@ -311,7 +324,7 @@ fn report() -> ScanReport {
 
 /// The sample's groups over and over in other folders, with some similar
 /// shots, some groups of many copies, and files the scan left out.
-pub fn many(groups: usize) -> ScanReport {
+pub fn thousands(groups: usize) -> ScanReport {
     let sample = report();
     let mut many = ScanReport {
         root: sample.root.clone(),

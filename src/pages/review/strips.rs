@@ -83,16 +83,19 @@ pub fn strips(store: Store, panel: Memo<f32>) -> impl IntoElement {
         });
         sheets.scroll_to_offset(px(0.0), false);
     };
+    // In a low window or with large text the filters scroll with the strips,
+    // or little would be left to see them in.
+    let low = computed(|| window().height.0 < 560.0 * font_scale());
+    let empty = move || rows.with(|r| r.is_empty());
     view()
         .flex_1()
         .min_h(px(0.0))
-        .child(filters(store, choose))
+        .child(when(
+            move || !low.get() || empty(),
+            move || filters(store, choose),
+        ))
         .child(
-            when(
-                move || rows.with(|r| r.is_empty()),
-                move || nothing_here(store, choose),
-            )
-            .otherwise(move || {
+            when(empty, move || nothing_here(store, choose)).otherwise(move || {
                 list(
                     move || rows.with(|r| r.len()),
                     move |at| {
@@ -107,7 +110,11 @@ pub fn strips(store: Store, panel: Memo<f32>) -> impl IntoElement {
                 // The outline of a group that needs a pick reaches 5 past its strip.
                 .content_padding_top(px(6.0))
                 .content_padding_bottom(px(8.0))
-                .header(notes(store))
+                .header(
+                    view()
+                        .child(when(low, move || filters(store, choose)))
+                        .child(notes(store)),
+                )
                 .flex_1()
                 .element_ref(&sheets)
             }),

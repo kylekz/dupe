@@ -17,7 +17,7 @@ use self::{
     picture::{Wipe, picture, sharper, stills_note, toolbar},
     table::table,
 };
-use super::{back_button, spacer};
+use super::{back_button, back_keys, spacer};
 use crate::{
     format,
     store::{Fate, Filter, GroupState, Page, Store, store},
@@ -51,6 +51,8 @@ struct Shown {
     /// The pair as the user set it, for one group.
     chosen: Signal<Option<(GroupId, FileId, FileId)>>,
     wipe: Wipe,
+    /// The list of copies to compare against is open.
+    choosing: Signal<bool>,
 }
 
 impl Shown {
@@ -93,6 +95,7 @@ impl Shown {
             pair,
             chosen,
             wipe: Wipe::new(pixels),
+            choosing: signal(false),
         }
     }
 
@@ -135,6 +138,7 @@ impl Shown {
             batch(|| {
                 self.wipe.recenter();
                 self.chosen.set(None);
+                self.choosing.set(false);
                 self.store.go(Page::Compare(group));
             });
         }
@@ -190,6 +194,7 @@ pub fn Compare(props: CompareProps) -> impl IntoElement {
     let back = move || shown.go(neighbours.with_untracked(|n| n.before));
     let next = move || shown.go(neighbours.with_untracked(|n| n.after));
     keys(shown, back, next);
+    back_keys(store, move || !shown.choosing.get());
     let fact = move |read: fn(&Facts) -> SharedString| {
         move || {
             or_blank(

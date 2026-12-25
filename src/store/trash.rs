@@ -171,16 +171,22 @@ impl Store {
         self.returned.get()
     }
 
+    /// A question is open over the page: Escape is its answer.
+    pub fn is_asking(&self) -> bool {
+        self.asking.get()
+    }
+
     /// Asks, then sends every file in the trash folders to the system's own trash.
     pub fn empty_trash(&self) {
         let batches = self.batches.get_untracked();
         let files: Vec<_> = batches.iter().flat_map(in_trash).collect();
         let total = files.len();
-        if total == 0 || self.is_moving_untracked() {
+        if total == 0 || self.is_moving_untracked() || self.asking.get_untracked() {
             return;
         }
         let this = *self;
         self.task(async move {
+            this.asking.set(true);
             let sure = crate::ui::confirm(
                 format!("Send {} to {}?", format::plural(total, "file"), crate::format::SYSTEM_TRASH),
                 if cfg!(windows) {
@@ -191,6 +197,7 @@ impl Store {
                 "Empty trash folder",
             )
             .await;
+            this.asking.set(false);
             if !sure || this.is_moving_untracked() {
                 return;
             }

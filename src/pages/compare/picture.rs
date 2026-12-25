@@ -304,7 +304,7 @@ fn against(shown: Shown) -> impl IntoElement {
                 }))
                 .into_element()
         } else {
-            against_menu(others, is_on, choose).into_element()
+            against_menu(shown.choosing, others, is_on, choose).into_element()
         };
         view()
             .flex_row()
@@ -319,11 +319,11 @@ fn against(shown: Shown) -> impl IntoElement {
 
 /// The list behind a button, for many copies.
 fn against_menu(
+    open: Signal<bool>,
     others: Vec<Item>,
     is_on: impl Fn(FileId) -> bool + Copy + 'static,
     choose: impl Fn(FileId) + Copy + 'static,
 ) -> impl IntoElement {
-    let open = signal(false);
     let names: Vec<_> = others.iter().map(|i| (i.id, i.full_name())).collect();
     let now = move || {
         let name = names.iter().find(|(id, _)| is_on(*id));

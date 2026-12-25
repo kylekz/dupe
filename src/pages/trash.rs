@@ -8,7 +8,7 @@ use dupe_core::trash::EntryState;
 use nsh_core::{LiveRegion, platform::HourCycle, prelude::*};
 
 use self::rows::{Corners, File, Listing, Row, trash_folder};
-use super::back_button;
+use super::{back_button, back_keys};
 use crate::{
     format,
     store::{Page, Store, place_label, store},
@@ -42,6 +42,7 @@ const EMPTY: &str = if cfg!(windows) {
 #[component]
 pub fn Trash() -> impl IntoElement {
     let store = store();
+    back_keys(store, move || !store.is_asking());
     let left = computed(move || {
         let batches = store.batches();
         let entries = batches.iter().flat_map(|b| &b.entries);

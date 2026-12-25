@@ -219,6 +219,7 @@ pub struct Store {
     batches: Signal<Shared<Vec<Batch>>>,
     restoring: Signal<Option<Work>>,
     returned: Signal<Shared<Vec<Returned>>>,
+    asking: Signal<bool>,
 
     window: Stored<Option<WindowRef>>,
     closing: Stored<Option<Closing>>,
@@ -275,6 +276,7 @@ impl Store {
             batches: signal(Shared::default()),
             restoring: signal(None),
             returned: signal(Shared::default()),
+            asking: signal(false),
             window: stored(None),
             closing: stored(None),
         };

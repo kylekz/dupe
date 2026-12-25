@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
 };
 
@@ -164,9 +164,8 @@ fn run(
         skipped: Mutex::new(skipped),
         files,
         progress,
-        find_ffmpeg,
     };
-    scan.run(options)
+    scan.run(options, find_ffmpeg)
 }
 
 struct Scan<'a> {
@@ -176,7 +175,6 @@ struct Scan<'a> {
     meter: Meter<'a>,
     progress: &'a Progress,
     cancel: Cancel,
-    find_ffmpeg: fn() -> Option<Ffmpeg>,
 }
 
 /// Files with the same bytes, by path. Often just one.
@@ -189,25 +187,35 @@ struct Found {
 }
 
 impl Scan<'_> {
-    fn run(&self, options: &ScanOptions) -> Result<ScanReport, ScanError> {
+    fn run(
+        &self,
+        options: &ScanOptions,
+        find_ffmpeg: fn() -> Option<Ffmpeg>,
+    ) -> Result<ScanReport, ScanError> {
         let by_looks = options.level >= MatchLevel::Resaved;
         let hashing = self.to_hash();
-        // How much of the bar each stage gets, by a rough guess of the time it takes.
+        // The bar goes by a rough guess of the time that everything takes.
         let hash_cost: f64 = hashing.iter().map(|&i| self.files[i].size as f64).sum();
-        let look_cost: f64 = self.files.iter().map(look_cost).sum();
-        let videos = self
-            .files
-            .iter()
-            .filter(|f| f.kind() == MediaKind::Video)
-            .count();
-        let shares = [
-            hash_cost + 1.0,
-            if by_looks { look_cost } else { 0.0 },
-            if by_looks { videos as f64 * 1e8 } else { 0.0 },
-        ];
-        let share = |i: usize| shares[i] / shares.iter().sum::<f64>();
+        let look_cost: f64 = match by_looks {
+            true => self.files.iter().map(look_cost).sum(),
+            false => 0.0,
+        };
+        let is_video = |i: &FileId| self.files[*i].kind() == MediaKind::Video;
+        let videos: Vec<FileId> = (0..self.files.len()).filter(is_video).collect();
+        let ffmpeg = (by_looks && videos.len() > 1).then(find_ffmpeg).flatten();
+        let clip_cost = match &ffmpeg {
+            Some(_) => self.expected_clip_cost(&videos),
+            None => 0.0,
+        };
+        self.check()?;
+        // How many photos look like another is not known yet: say a sixth.
+        let compare_cost = look_cost * COMPARING / 6.0;
 
-        self.meter.start(Stage::Identical, share(0), hash_cost);
+        self.meter.start(
+            Stage::Identical,
+            hash_cost,
+            look_cost + compare_cost + clip_cost,
+        );
         if !by_looks {
             let mut alone = vec![true; self.files.len()];
             hashing.iter().for_each(|&i| alone[i] = false);
@@ -223,12 +231,12 @@ impl Scan<'_> {
                     .collect()
             };
             let photos = of(MediaKind::Photo);
-            self.meter.start(Stage::Photos, share(1), look_cost);
-            found.extend(self.photos(&sets, &photos, options.level)?);
-            let videos = of(MediaKind::Video);
             self.meter
-                .start(Stage::Videos, share(2), videos.len() as f64);
-            let (more, need) = self.videos(&sets, &videos, options.level)?;
+                .start(Stage::Photos, look_cost, compare_cost + clip_cost);
+            found.extend(self.photos(&sets, &photos, options.level, clip_cost)?);
+            let videos = of(MediaKind::Video);
+            self.meter.start(Stage::Videos, clip_cost, 0.0);
+            let (more, need) = self.videos(&sets, &videos, options.level, ffmpeg.as_ref())?;
             found.extend(more);
             videos_need_ffmpeg = need;
         }
@@ -421,6 +429,7 @@ impl Scan<'_> {
         sets: &[Set],
         photos: &[usize],
         level: MatchLevel,
+        clip_cost: f64,
     ) -> Result<Vec<Found>, ScanError> {
         let prints: Vec<Option<Fingerprint>> = photos
             .par_iter()
@@ -497,12 +506,32 @@ impl Scan<'_> {
             let size = prints[i].as_ref().map_or((0, 0), |p| p.size);
             u64::from(size.0) * u64::from(size.1)
         };
+        let compare_cost = |i: usize| look_cost(&self.files[sets[photos[i]][0]]) * COMPARING;
         let looks = Looks {
             pixels: &best,
             same: &confirm,
             two_shots: matching::two_shots,
+            stage: Stage::Photos,
+            cost: &compare_cost,
+            cost_after: clip_cost,
         };
         self.gather(sets, photos, links, level, &looks)
+    }
+
+    /// The work of reading the videos that are about as long as another, by their headers.
+    fn expected_clip_cost(&self, videos: &[FileId]) -> f64 {
+        let length = |&i: &FileId| {
+            let stop = self.progress.is_cancelled();
+            (!stop).then(|| (self.info(i).duration_ms.unwrap_or(0), i))
+        };
+        let mut lengths: Vec<(u64, FileId)> = videos.par_iter().filter_map(length).collect();
+        lengths.sort_unstable();
+        // Those of unknown length may all have to be read.
+        let unknown = lengths.partition_point(|l| l.0 == 0);
+        let read = matching::readings(&matching::about_as_long(&lengths[unknown..]));
+        let read = read.iter().map(|r| r.0);
+        let files = read.chain(lengths[..unknown].iter().map(|l| l.1));
+        files.map(|i| clip_cost(self.info(i))).sum()
     }
 
     /// The groups among videos that look the same, and whether ffmpeg was missed.
@@ -511,12 +540,12 @@ impl Scan<'_> {
         sets: &[Set],
         videos: &[usize],
         level: MatchLevel,
+        ffmpeg: Option<&Ffmpeg>,
     ) -> Result<(Vec<Found>, bool), ScanError> {
         if videos.len() < 2 {
             self.meter.count(videos.iter().map(|&s| sets[s][0]));
             return Ok((Vec::new(), false));
         }
-        let ffmpeg = (self.find_ffmpeg)();
         let mut lengths: Vec<(u64, usize)> = videos
             .par_iter()
             .enumerate()
@@ -527,7 +556,7 @@ impl Scan<'_> {
                 let file = sets[s][0];
                 let length = self.info(file).duration_ms.or_else(|| {
                     let path = &self.files[file].path;
-                    match &ffmpeg {
+                    match ffmpeg {
                         Some(ffmpeg) => ffmpeg.duration_ms(path, &self.cancel),
                         // Unknown, so it could be as long as any other.
                         None => Some(0),
@@ -546,12 +575,7 @@ impl Scan<'_> {
         // Both of a pair are read at the same moments, or they would show different frames.
         let moments: HashMap<(usize, usize), u64> =
             pairs.iter().map(|p| ((p.a, p.b), p.length_ms)).collect();
-        let mut readings: Vec<(usize, u64)> = pairs
-            .iter()
-            .flat_map(|p| [(p.a, p.length_ms), (p.b, p.length_ms)])
-            .collect();
-        readings.sort_unstable();
-        readings.dedup();
+        let readings = matching::readings(&pairs);
         let is_alone = |i: &usize| readings.binary_search_by_key(i, |r| r.0).is_err();
         let alone = (0..videos.len()).filter(is_alone);
         self.meter.count(alone.map(|i| sets[videos[i]][0]));
@@ -566,14 +590,15 @@ impl Scan<'_> {
                 clip
             })
         };
-        self.meter.expect(readings.len() as f64);
+        let cost = |i: usize| clip_cost(self.info(sets[videos[i]][0]));
+        self.meter.expect(readings.iter().map(|r| cost(r.0)).sum());
         let prints: HashMap<(usize, u64), Vec<Vec<Fingerprint>>> = readings
             .into_par_iter()
             .filter_map(|(i, ms)| {
                 let file = &self.files[sets[videos[i]][0]];
                 self.meter.reading(file);
                 let clip = look(i, ms);
-                self.meter.done(file, 1.0);
+                self.meter.done(file, cost(i));
                 Some(((i, ms), video::fingerprints(&*clip?)))
             })
             .collect();
@@ -610,6 +635,10 @@ impl Scan<'_> {
             pixels: &best,
             same: &confirm,
             two_shots: matching::two_takes,
+            stage: Stage::Videos,
+            // They are kept from when they were read.
+            cost: &|_| 1.0,
+            cost_after: 0.0,
         };
         let found = self.gather(sets, videos, links, level, &looks)?;
         Ok((found, false))
@@ -632,7 +661,9 @@ impl Scan<'_> {
             near[link.b].push((link.distance, link.a));
         }
         let islands = islands(members.len(), &near);
-        let linked: usize = islands.iter().map(Vec::len).sum();
+        let linked = islands.iter().flatten();
+        let cost = linked.map(|&i| (looks.cost)(i)).sum();
+        self.meter.start(looks.stage, cost, looks.cost_after);
         let groups: Vec<Vec<usize>> = islands
             .par_iter()
             .flat_map_iter(|island| {
@@ -650,7 +681,7 @@ impl Scan<'_> {
                     if self.progress.is_cancelled() {
                         break;
                     }
-                    self.meter.compared(file(hub), linked);
+                    self.meter.done(file(hub), (looks.cost)(hub));
                     if !std::mem::replace(free.get_mut(&hub).expect("in the island"), false) {
                         continue;
                     }
@@ -825,6 +856,10 @@ struct Looks<'a> {
     /// Which of some others are the same as the first one, seen in detail.
     same: &'a (dyn Fn(usize, &[usize]) -> Vec<usize> + Sync),
     two_shots: fn(&MediaInfo, &MediaInfo) -> bool,
+    stage: Stage,
+    /// The work of comparing one, and all the work that comes after this.
+    cost: &'a (dyn Fn(usize) -> f64 + Sync),
+    cost_after: f64,
 }
 
 /// Two members that may belong together.
@@ -918,17 +953,16 @@ struct Meter<'a> {
     progress: &'a Progress,
     /// Which files count as read.
     read: Mutex<Vec<bool>>,
-    /// Where the running stage starts and ends (parts of the whole), and its work.
+    /// Where the running step starts and ends (parts of the whole), and its work.
     stage: Mutex<(f64, f64, f64)>,
-    /// Work done in the running stage, in thousandths of a unit.
+    /// Work done in the running step, in thousandths of a unit.
     work: AtomicU64,
-    compared: AtomicUsize,
 }
 
 const RECENT: usize = 8;
 
-/// The part of a stage spent reading files; comparing in detail takes the rest.
-const READING: f64 = 0.9;
+/// By how many times it takes longer to compare a photo in detail than to look at it.
+const COMPARING: f64 = 3.0;
 
 impl<'a> Meter<'a> {
     fn new(total: usize, progress: &'a Progress) -> Self {
@@ -938,15 +972,16 @@ impl<'a> Meter<'a> {
             read: Mutex::new(vec![false; total]),
             stage: Mutex::new((0.0, 0.0, 1.0)),
             work: AtomicU64::new(0),
-            compared: AtomicUsize::new(0),
         }
     }
 
-    fn start(&self, stage: Stage, share: f64, work: f64) {
+    /// Starts a step with this much work, of a scan with this much left `after` it.
+    fn start(&self, stage: Stage, work: f64, after: f64) {
         let mut now = self.stage.lock().unwrap_or_else(PoisonError::into_inner);
-        *now = (now.1, now.1 + share, work.max(1e-9));
+        let work = work.max(1e-9);
+        let left = 1.0 - now.1;
+        *now = (now.1, now.1 + left * work / (work + after), work);
         self.work.store(0, Ordering::Relaxed);
-        self.compared.store(0, Ordering::Relaxed);
         let from = now.0 as f32;
         self.progress.update(|s| {
             s.stage = stage;
@@ -964,7 +999,7 @@ impl<'a> Meter<'a> {
         self.progress.update(|s| s.done += new);
     }
 
-    /// Corrects the work the running stage holds, once it is known.
+    /// Corrects the work the running step holds, once it is known.
     fn expect(&self, work: f64) {
         self.stage.lock().unwrap_or_else(PoisonError::into_inner).2 = work.max(1e-9);
     }
@@ -976,14 +1011,7 @@ impl<'a> Meter<'a> {
     fn done(&self, file: &MediaFile, work: f64) {
         let so_far = self.add(work);
         let all = self.stage.lock().unwrap_or_else(PoisonError::into_inner).2;
-        self.show(file, (so_far / all).min(1.0) * READING);
-    }
-
-    /// One of `all` pictures that look like another was compared in detail.
-    fn compared(&self, file: &MediaFile, all: usize) {
-        let so_far = self.compared.fetch_add(1, Ordering::Relaxed) + 1;
-        let part = (so_far as f64 / all.max(1) as f64).min(1.0);
-        self.show(file, READING + part * (1.0 - READING));
+        self.show(file, (so_far / all).min(1.0));
     }
 
     fn add(&self, work: f64) -> f64 {
@@ -1019,7 +1047,13 @@ fn look_cost(file: &MediaFile) -> f64 {
         // Never decoded here.
         _ => return 0.0,
     };
-    file.size as f64 * per_byte
+    1e7 + file.size as f64 * per_byte
+}
+
+/// The same for the frames and sound of a video: ten runs of ffmpeg, each of which goes
+/// through up to a few seconds of film to get to its place.
+fn clip_cost(info: &MediaInfo) -> f64 {
+    5e8 + 500.0 * info.pixels().unwrap_or(2_000_000) as f64
 }
 
 #[cfg(test)]

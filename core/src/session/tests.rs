@@ -248,7 +248,6 @@ fn files_that_change_during_the_scan_are_left_out() {
         skipped: Mutex::default(),
         files,
         progress: &progress,
-        find_ffmpeg: || None,
     };
     fs::remove_file(folder.path().join("b.png")).expect("the test can delete a file");
     folder.put("c.png", b"edited");
@@ -344,35 +343,34 @@ fn videos_ask_for_ffmpeg_only_when_it_would_help() {
     ));
 }
 
-/// The count is of files, and the bar of work: three photos are read long before two
-/// videos, but they are three of five.
+/// The count is of files, each once; the share is of the work, however often one is read.
 #[test]
 fn files_are_counted_and_work_is_shared_out() {
-    static SEEN: Mutex<Option<Progress>> = Mutex::new(None);
-    static AT_VIDEOS: Mutex<Option<Snapshot>> = Mutex::new(None);
     let folder = Folder::new();
-    let photo = jpeg(&picture(1, 640, 480), 90);
-    folder.put("a.jpg", &photo);
-    folder.put("a (1).jpg", &photo);
-    folder.put("b.jpg", &jpeg(&picture(2, 640, 480), 90));
-    folder.put("a.mp4", b"not a video");
-    folder.put("b.mp4", b"not a video either");
+    folder.put("a.jpg", &jpeg(&picture(1, 64, 48), 90));
     let progress = Progress::new();
-    *SEEN.lock().unwrap() = Some(progress.clone());
-    let look = || {
-        *AT_VIDEOS.lock().unwrap() = SEEN.lock().unwrap().as_ref().map(Progress::snapshot);
-        None
+    let listing = scan::list_media(&folder.options(MatchLevel::Resaved), &progress);
+    let file = &listing.expect("the folder can be read").files[0];
+    let meter = Meter::new(4, &progress);
+    let now = || {
+        let now = progress.snapshot();
+        (now.done, now.share)
     };
-    run(&folder.options(MatchLevel::Resaved), &progress, look).expect("it can be scanned");
-    let then = AT_VIDEOS
-        .lock()
-        .unwrap()
-        .take()
-        .expect("videos were looked at");
-    assert_eq!((then.done, then.total, then.groups.len()), (3, 5, 1));
-    assert!(then.share > 0.0 && then.share < 0.1, "{}", then.share);
-    let end = progress.snapshot();
-    assert_eq!((end.done, end.share), (5, 1.0));
+    meter.start(Stage::Photos, 2.0, 6.0);
+    meter.count([0, 1]);
+    meter.done(file, 2.0);
+    let (done, share) = now();
+    assert_eq!(done, 2);
+    assert!(share > 0.2 && share <= 0.25, "{share}");
+    meter.start(Stage::Videos, 6.0, 0.0);
+    // Read once more, which is work, but no other file.
+    meter.count([1, 2]);
+    meter.done(file, 2.0);
+    let (done, share) = now();
+    assert_eq!(done, 3);
+    assert!(share > 0.45 && share < 0.55, "{share}");
+    meter.count([3]);
+    assert_eq!(now().0, 4);
 }
 
 /// Films of a moving picture, and what people do to them.

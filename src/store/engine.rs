@@ -18,9 +18,14 @@ use dupe_core::{
     session::{Progress, ScanError, run_scan},
     settings::{FolderSettings, Settings},
     thumbs,
-    trash::{self, Batch, Journal, MoveRequest, NameProblem, RenameRequest, Report, TrashPlace},
+    trash::{
+        self, Batch, Journal, MoveRequest, NameProblem, PlaceProblem, RenameRequest, Report,
+        TrashPlace,
+    },
     video::Ffmpeg,
 };
+
+use super::ready::{FolderProblem, look_at_folder};
 
 pub trait Engine: Send + Sync {
     /// The folder used last. Quick: called on the UI's thread.
@@ -28,6 +33,13 @@ pub trait Engine: Send + Sync {
     /// What dupe remembers of `folder`. Quick: called on the UI's thread.
     fn settings_of(&self, folder: &Path) -> FolderSettings;
     fn remember(&self, folder: &Path, settings: &FolderSettings) -> io::Result<()>;
+
+    /// Whether `folder` can be scanned.
+    fn check_folder(&self, folder: &Path) -> Result<(), FolderProblem>;
+    /// Whether files of `root` can go to `place`.
+    fn check_place(&self, root: &Path, place: &TrashPlace) -> Result<(), PlaceProblem>;
+    /// Whether re-saved videos can be compared here.
+    fn has_ffmpeg(&self) -> bool;
 
     fn scan(&self, options: &ScanOptions, progress: &Progress) -> Result<ScanReport, ScanError>;
     fn plan(&self, report: &ScanReport, rules: &RuleSet, picks: &Picks) -> Plan;
@@ -122,6 +134,18 @@ impl Engine for CoreEngine {
             std::fs::create_dir_all(dir)?;
         }
         all.save(file)
+    }
+
+    fn check_folder(&self, folder: &Path) -> Result<(), FolderProblem> {
+        look_at_folder(folder)
+    }
+
+    fn check_place(&self, root: &Path, place: &TrashPlace) -> Result<(), PlaceProblem> {
+        trash::check_place(root, place)
+    }
+
+    fn has_ffmpeg(&self) -> bool {
+        self.ffmpeg.get_or_init(Ffmpeg::find).is_some()
     }
 
     fn scan(&self, options: &ScanOptions, progress: &Progress) -> Result<ScanReport, ScanError> {

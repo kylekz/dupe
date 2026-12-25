@@ -1,9 +1,6 @@
-//! Older videos: Windows Media, Flash, and the MPEG streams of camcorders and DVDs.
+//! Older videos: Windows Media, and the MPEG streams of camcorders and DVDs.
 
-use super::{
-    dates,
-    source::{Parsed, Source, Stop, tolerate},
-};
+use super::source::{Parsed, Source, Stop, tolerate};
 use crate::MediaInfo;
 
 // Windows Media
@@ -12,9 +9,7 @@ const ASF_FILE: [u8; 16] = *b"\xA1\xDC\xAB\x8C\x47\xA9\xCF\x11\x8E\xE4\x00\xC0\x
 const ASF_STREAM: [u8; 16] = *b"\x91\x07\xDC\xB7\xB7\xA9\xCF\x11\x8E\xE6\x00\xC0\x0C\x20\x53\x65";
 const ASF_VIDEO: [u8; 16] = *b"\xC0\xEF\x19\xBC\x4D\x5B\xCF\x11\xA8\xFD\x00\x80\x5F\x5C\x44\x2B";
 
-/// Tenths of a microsecond from 1601, where Windows clocks start, to 1970.
-const WINDOWS_EPOCH: u64 = 116_444_736_000_000_000;
-
+/// Its date is left out: these files come from converters, which write their own day.
 pub fn windows_media(source: &mut Source, info: &mut MediaInfo) -> Parsed<()> {
     let header = source.whole().first(source.u64le(16)?);
     let mut objects = header.skip(30);
@@ -26,13 +21,9 @@ pub fn windows_media(source: &mut Source, info: &mut MediaInfo) -> Parsed<()> {
         }
         let at = objects.start + 24;
         if id == ASF_FILE {
-            let created = source.u64le(at + 24)?;
             let played = source.u64le(at + 40)? / 10_000;
             let buffered = source.u64le(at + 56)?;
             info.duration_ms = played.checked_sub(buffered).filter(|&ms| ms > 0);
-            info.taken_ms = created
-                .checked_sub(WINDOWS_EPOCH)
-                .and_then(|ticks| dates::unix_ms((ticks / 10_000) as i64));
         } else if id == ASF_STREAM && source.bytes::<16>(at)? == ASF_VIDEO {
             let size = (
                 u64::from(source.u32le(at + 54)?),
@@ -45,145 +36,69 @@ pub fn windows_media(source: &mut Source, info: &mut MediaInfo) -> Parsed<()> {
     Ok(())
 }
 
-// Flash
-
-pub fn flash(source: &mut Source, info: &mut MediaInfo) -> Parsed<()> {
-    let notes = source.some(source.whole(), 4096)?;
-    // A name, a type (0 is a number), and the number.
-    let number = |name: &str| {
-        let key = [name.as_bytes(), &[0]].concat();
-        let at = notes.windows(key.len()).position(|bytes| bytes == key)?;
-        let value = notes.get(at + key.len()..)?.first_chunk::<8>()?;
-        Some(f64::from_be_bytes(*value)).filter(|value| (0.001..1e9).contains(value))
-    };
-    info.duration_ms = number("duration").map(|seconds| (seconds * 1000.0).round() as u64);
-    let size = number("width").zip(number("height"));
-    super::set_size(info, size.map(|(w, h)| (w as u64, h as u64)), false);
-    Ok(())
-}
-
 // MPEG
 
 const HEAD: usize = 512 * 1024;
-const TAIL: u64 = 1024 * 1024;
-/// Ticks of the MPEG clock, which starts over after 33 bits.
-const TICKS_PER_MS: u64 = 90;
-const CLOCK_END: u64 = 1 << 33;
+const PACKET: usize = 188;
 
-/// How the picture's bytes are spread over the file.
-#[derive(Clone, Copy)]
-pub enum Mpeg {
-    /// Plain packets one after the other (`.mpg`, `.vob`).
-    Program,
-    /// Packets of 188 bytes, each after `extra` more (`.ts`, `.mts`, `.m2ts`).
-    Transport { extra: usize },
-}
-
-pub fn mpeg(source: &mut Source, kind: Mpeg, info: &mut MediaInfo) -> Parsed<()> {
-    let whole = source.whole();
-    let head = source.some(whole, HEAD)?;
-    let mut picture = Vec::new();
-    let mut stream = None;
-    let first = clock_times(&head, kind, &mut stream, Some(&mut picture))
-        .into_iter()
-        .take(8)
-        .min();
+/// Reads the size from the start of the video itself: these streams have no headers
+/// of their own. ffmpeg has to tell how long they are.
+pub fn mpeg(source: &mut Source, info: &mut MediaInfo) -> Parsed<()> {
+    let picture = if source.bytes(0)? == [0, 0, 1, 0xBA] {
+        // Plain packets one after the other (`.mpg`, `.vob`).
+        source.some(source.whole(), HEAD)?
+    } else if let Some(extra) = transport(source)? {
+        video_in(&source.some(source.whole(), HEAD)?, extra)
+    } else {
+        return Ok(());
+    };
     if let Some((size, pixel)) = mpeg2_size(&picture).or_else(|| h264_size(&picture)) {
         super::set_size(info, Some(super::square_pixels(size, pixel)), false);
     }
-
-    let mut tail = whole.skip(whole.len().saturating_sub(TAIL));
-    if let Mpeg::Transport { extra } = kind {
-        let packet = 188 + extra as u64;
-        tail.start = tail.start.next_multiple_of(packet);
-    }
-    let tail = source.some(tail, TAIL as usize)?;
-    let times = clock_times(&tail, kind, &mut stream, None);
-    info.duration_ms = first.and_then(|first| {
-        let since_first = |time: u64| (time + CLOCK_END - first) % CLOCK_END;
-        let longest = times.into_iter().map(since_first).max()?;
-        // Half the clock's range or more: a tape stopped and started, not a length.
-        Some(longest / TICKS_PER_MS).filter(|&ms| ms > 0 && longest < CLOCK_END / 2)
-    });
     Ok(())
 }
 
-/// The times of the frames of the first video stream in `bytes`, whose own
-/// bytes are added to `picture`.
-fn clock_times(
-    bytes: &[u8],
-    kind: Mpeg,
-    stream: &mut Option<u16>,
-    mut picture: Option<&mut Vec<u8>>,
-) -> Vec<u64> {
-    let mut times = Vec::new();
-    match kind {
-        Mpeg::Program => {
-            for (at, start) in bytes.windows(4).enumerate() {
-                if let &[0, 0, 1, id @ 0xE0..=0xEF] = start
-                    && *stream.get_or_insert(u16::from(id)) == u16::from(id)
-                {
-                    times.extend(packet_time(&bytes[at..]));
-                }
-            }
-            if let Some(picture) = picture {
-                picture.extend_from_slice(bytes);
-            }
+/// Whether the file is made of small packets (`.mts`, `.m2ts`): if so, how many
+/// bytes come before each.
+fn transport(source: &mut Source) -> Parsed<Option<usize>> {
+    for extra in [0, 4] {
+        let mut all = true;
+        for packet in 0..4 {
+            let at = extra + packet * (PACKET + extra);
+            all &= tolerate(source.u8(at as u64))? == Some(0x47);
         }
-        Mpeg::Transport { extra } => {
-            for packet in bytes.chunks_exact(188 + extra) {
-                let packet = &packet[extra..];
-                if packet[0] != 0x47 {
-                    break;
-                }
-                let id = u16::from_be_bytes([packet[1] & 0x1F, packet[2]]);
-                let has_extra_fields = packet[3] & 0x20 != 0;
-                let skipped = if has_extra_fields {
-                    5 + usize::from(packet[4])
-                } else {
-                    4
-                };
-                let payload = packet.get(skipped..).unwrap_or_default();
-                let starts = packet[1] & 0x40 != 0;
-                if starts
-                    && matches!(payload, [0, 0, 1, 0xE0..=0xEF, ..])
-                    && *stream.get_or_insert(id) == id
-                {
-                    times.extend(packet_time(payload));
-                }
-                if *stream == Some(id)
-                    && let Some(picture) = &mut picture
-                {
-                    picture.extend_from_slice(payload);
-                }
-            }
+        if all {
+            return Ok(Some(extra));
         }
     }
-    times
+    Ok(None)
 }
 
-/// When a packet's frame is shown, if it says.
-fn packet_time(packet: &[u8]) -> Option<u64> {
-    let mut fields = packet.get(6..)?;
-    if fields.first()? & 0xC0 == 0x80 {
-        if fields.get(1)? & 0x80 == 0 {
-            return None;
+/// The first video stream in small packets.
+fn video_in(bytes: &[u8], extra: usize) -> Vec<u8> {
+    let mut video = Vec::new();
+    let mut stream = None;
+    for packet in bytes.chunks_exact(PACKET + extra) {
+        let packet = &packet[extra..];
+        if packet[0] != 0x47 {
+            break;
         }
-        fields = fields.get(3..)?;
-    } else {
-        // MPEG-1: padding, then sometimes a buffer size, before the time.
-        let padding = fields.iter().take(16).take_while(|&&b| b == 0xFF).count();
-        fields = fields.get(padding..)?;
-        if fields.first()? & 0xC0 == 0x40 {
-            fields = fields.get(2..)?;
+        let id = [packet[1] & 0x1F, packet[2]];
+        let has_extra_fields = packet[3] & 0x20 != 0;
+        let skipped = if has_extra_fields {
+            5 + usize::from(packet[4])
+        } else {
+            4
+        };
+        let payload = packet.get(skipped..).unwrap_or_default();
+        if stream.is_none() && matches!(payload, [0, 0, 1, 0xE0..=0xEF, ..]) {
+            stream = Some(id);
+        }
+        if stream == Some(id) {
+            video.extend_from_slice(payload);
         }
     }
-    let &[a, b, c, d, e] = fields.first_chunk::<5>()?;
-    if !matches!(a >> 4, 2 | 3) || a & c & e & 1 == 0 {
-        return None;
-    }
-    let [a, b, c, d, e] = [a, b, c, d, e].map(u64::from);
-    Some((a >> 1 & 7) << 30 | b << 22 | (c >> 1) << 15 | d << 7 | e >> 1)
+    video
 }
 
 type Shape = ((u64, u64), (u64, u64));
@@ -363,24 +278,4 @@ impl Bits<'_> {
             index => SHAPES.get((index as usize).checked_sub(1)?).copied(),
         }
     }
-}
-
-/// Which kind of MPEG stream starts with `head`, if any.
-pub fn mpeg_kind(source: &mut Source) -> Parsed<Option<Mpeg>> {
-    if source.bytes(0)? == [0, 0, 1, 0xBA] {
-        return Ok(Some(Mpeg::Program));
-    }
-    for extra in [0, 4] {
-        let mut all = true;
-        for packet in 0..4 {
-            let at = extra + packet * (188 + extra);
-            all &= tolerate(source.u8(at))? == Some(0x47);
-        }
-        if all {
-            return Ok(Some(Mpeg::Transport {
-                extra: extra as usize,
-            }));
-        }
-    }
-    Ok(None)
 }

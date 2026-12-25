@@ -59,8 +59,7 @@ impl<T: Read + Seek> Input for T {}
 
 const BLOCK: usize = 8 * 1024;
 const BLOCKS_KEPT: usize = 8;
-/// 8 MB. Real files need a few blocks; only a hostile one, or a video in
-/// thousands of fragments, gets anywhere near.
+/// 8 MB. Real files need a few blocks; only a hostile one gets anywhere near.
 const MAX_BLOCKS: u32 = 1024;
 /// Bounds the time spent going round in circles inside blocks already read.
 const MAX_READS: u32 = 400_000;
@@ -102,6 +101,11 @@ impl Source {
         }
     }
 
+    /// The file itself, for a crate that reads it on its own.
+    pub fn input(&mut self) -> impl Read + Seek {
+        io::BufReader::new(&mut self.input)
+    }
+
     /// Fills `out` from `at`; [`Stop::Damaged`] when the file ends before that.
     /// Every loop in a parser reads something, so the limits here end them all.
     pub fn read(&mut self, at: u64, out: &mut [u8]) -> Parsed<()> {
@@ -123,11 +127,6 @@ impl Source {
             done += count;
         }
         Ok(())
-    }
-
-    /// Whether a limit was reached: what was read since may be incomplete.
-    pub fn is_spent(&self) -> bool {
-        self.reads > MAX_READS || self.blocks_read > MAX_BLOCKS
     }
 
     fn block(&mut self, position: u64) -> Parsed<&Block> {

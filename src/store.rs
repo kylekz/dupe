@@ -7,11 +7,13 @@
 
 mod engine;
 mod planned;
+mod ready;
 mod recycle;
 mod thumbs;
 
 use std::{
     collections::HashMap,
+    io,
     ops::Deref,
     path::{Path, PathBuf},
     sync::{
@@ -22,7 +24,7 @@ use std::{
 };
 
 use dupe_core::{
-    FileId, GroupId, MatchLevel, MediaFile, MediaKind, ScanReport,
+    FileId, GroupId, MatchLevel, MediaFile, MediaKind, ScanReport, Skipped,
     plan::Picks,
     rules::{DecidedBy, Outcome, Rule},
     scan::ScanOptions,
@@ -42,6 +44,7 @@ use nsh_core::{
 pub use self::{
     engine::{CoreEngine, Engine},
     planned::{Done, Planned},
+    ready::{FolderProblem, FolderState, look_at_folder},
     thumbs::Preview,
 };
 use crate::format;
@@ -193,6 +196,7 @@ pub struct Store {
     folder: Signal<PathBuf>,
     settings: Signal<FolderSettings>,
     saving: Stored<Saving>,
+    ready: ready::Ready,
 
     scan: Stored<Option<Scan>>,
     scanning: Signal<bool>,
@@ -200,6 +204,8 @@ pub struct Store {
     seconds_left: Signal<Option<u64>>,
 
     report: Signal<Option<Shared<ScanReport>>>,
+    /// The last scan when it found no duplicates: there is nothing to review.
+    nothing: Signal<Option<Shared<ScanReport>>>,
     /// The folder `report` is of, as the user chose it.
     scanned: Stored<PathBuf>,
     picks: Signal<Shared<Picks>>,
@@ -250,11 +256,13 @@ impl Store {
             folder: signal(folder),
             settings: signal(settings),
             saving: stored(Saving::default()),
+            ready: ready::Ready::new(),
             scan: stored(None),
             scanning: signal(false),
             snapshot: signal(Snapshot::default()),
             seconds_left: signal(None),
             report: signal(None),
+            nothing: signal(None),
             scanned: stored(PathBuf::new()),
             picks: signal(Shared::default()),
             done: signal(Shared::default()),
@@ -316,6 +324,7 @@ impl Store {
         match self.page.get_untracked() {
             Page::Compare(_) => self.page.set(Page::Review),
             Page::Trash => self.page.set(self.back.get_untracked()),
+            Page::Scanning if !self.scanning.get_untracked() => self.page.set(Page::Start),
             Page::Start if self.report.with_untracked(Option::is_some) => {
                 // The review is of the folder it scanned, with that folder's settings.
                 let scanned = self.scanned.get();
@@ -372,6 +381,7 @@ impl Store {
         batch(|| {
             self.settings.set(self.settings_of(&folder));
             self.folder.set(folder);
+            self.nothing.set(None);
             self.notice.set(None);
             self.page.set(Page::Start);
         });
@@ -561,7 +571,7 @@ impl Store {
 
     /// Scans the folder with its settings, and shows how it goes.
     pub fn start_scan(&self) {
-        if self.is_moving_untracked() {
+        if self.is_moving_untracked() || !untracked(|| self.may_scan()) {
             return;
         }
         self.stop_scan();
@@ -577,6 +587,7 @@ impl Store {
             self.snapshot.set(Snapshot::default());
             self.seconds_left.set(None);
             self.scanning.set(true);
+            self.nothing.set(None);
             self.notice.set(None);
             self.page.set(Page::Scanning);
         });
@@ -589,7 +600,13 @@ impl Store {
             let watched = progress.clone();
             let result = blocking(move || {
                 let options = scan_options(&*engine, root, &settings);
-                engine.scan(&options, &watched)
+                let report = engine.scan(&options, &watched)?;
+                // A drive that was pulled out leaves files that cannot be read and
+                // no duplicates, which would look like a clean folder.
+                if !report.skipped.is_empty() && engine.check_folder(&options.root).is_err() {
+                    return Err(ScanError::Root(io::Error::other("it went away")));
+                }
+                Ok(report)
             })
             .await;
             watch.cancel();
@@ -608,7 +625,7 @@ impl Store {
                         log::error!("scan: {error}");
                         this.page.set(Page::Start);
                         this.say(format!(
-                            "{} could not be read. Check that it is there and that you may open it.",
+                            "The scan stopped: {} can’t be read any more.",
                             this.folder_label()
                         ));
                     }
@@ -661,7 +678,12 @@ impl Store {
 
     /// Shows a scan that is not running, for a photograph of its page.
     #[cfg(debug_assertions)]
-    pub(crate) fn pose_scan(&self, snapshot: Snapshot, seconds_left: u64) {
+    pub(crate) fn pose_scan(&self, progress: Progress, seconds_left: u64) {
+        let snapshot = progress.snapshot();
+        self.scan.replace(Some(Scan {
+            progress,
+            pace: None,
+        }));
         batch(|| {
             self.snapshot.set(snapshot);
             self.seconds_left.set(Some(seconds_left));
@@ -679,6 +701,23 @@ impl Store {
         self.snapshot.with(read)
     }
 
+    /// Reads the files left out by the running scan, or by the one that found
+    /// nothing. Not tracked: their number is in the [`snapshot`](Self::snapshot).
+    pub fn left_out<T>(&self, read: impl FnOnce(&[Skipped]) -> T) -> T {
+        let running = self.scan.with(|s| s.as_ref().map(|s| s.progress.clone()));
+        match running {
+            Some(progress) => progress.left_out(read),
+            None => self
+                .nothing
+                .with_untracked(|r| read(r.as_ref().map_or(&[], |r| &r.skipped))),
+        }
+    }
+
+    /// One value of the last scan when it found no duplicates (tracked).
+    pub fn found_nothing<T>(&self, read: impl FnOnce(&ScanReport) -> T) -> Option<T> {
+        self.nothing.with(|r| r.as_deref().map(read))
+    }
+
     /// `About 2 minutes left`, once that can be told.
     pub fn time_left(&self) -> Option<SharedString> {
         let seconds = self.seconds_left.get()?;
@@ -692,24 +731,35 @@ impl Store {
         })
     }
 
-    /// Takes in a finished scan and shows its review.
+    /// Takes in a finished scan and shows its review, or that it found nothing.
     pub fn show(&self, report: ScanReport) {
         self.engine().disk_changed();
         // A file may have changed since its preview was made.
         self.previews.clear();
         let watching = matches!(self.page.get_untracked(), Page::Scanning | Page::Start);
+        let next = if report.groups.is_empty() {
+            Page::Scanning
+        } else {
+            Page::Review
+        };
+        let report = Some(Shared::new(report));
+        let (report, nothing) = match next {
+            Page::Review => (report, None),
+            _ => (None, report),
+        };
         batch(|| {
             self.scanned.replace(self.folder.get_untracked());
-            self.report.set(Some(Shared::new(report)));
+            self.report.set(report);
+            self.nothing.set(nothing);
             self.picks.set(Shared::default());
             self.done.set(Shared::default());
             self.planned.set(Shared::default());
             self.moved.set(None);
             self.filter.set(Filter::All);
             if watching {
-                self.page.set(Page::Review);
+                self.page.set(next);
             } else {
-                self.back.set(Page::Review);
+                self.back.set(next);
             }
             self.replan();
         });

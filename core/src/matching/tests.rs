@@ -449,6 +449,32 @@ fn a_copy_may_lose_its_grain_but_has_none_of_its_own() {
     assert!(all["copy"].1 * 4 >= all["copy"].0 * 3);
 }
 
+/// Squares of strong colours, as in a drawing or a shop window. Most programs store colour
+/// at half the size, and the pixels between two squares come out a little wrong.
+#[test]
+fn strong_colours_side_by_side_do_not_hide_a_copy() {
+    let folder = Folder::new();
+    let colours: [[u8; 3]; 4] = [[230, 20, 30], [20, 40, 220], [240, 220, 20], [20, 160, 60]];
+    let scene = photo(50, 1.0);
+    let painted = RgbImage::from_fn(W, H, |x, y| {
+        let square = colours[((x + y / 9) / 61 * 3 + y / 53 * 5) as usize % 4];
+        let light = scene.get_pixel(x, y).0;
+        Rgb([0, 1, 2].map(|c| (u32::from(square[c]) * 3 / 4 + u32::from(light[c]) / 4) as u8))
+    });
+    // Brightness at full size, and colour in blocks of 2 x 2 pixels.
+    let blocky = with(&painted, |copy| {
+        for (x, y, px) in copy.enumerate_pixels_mut() {
+            let from = painted.get_pixel(x / 2 * 2, y / 2 * 2).0.map(f32::from);
+            let gray = |p: [f32; 3]| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+            let change = gray(px.0.map(f32::from)) - gray(from);
+            *px = Rgb(from.map(|c| (c + change).clamp(0.0, 255.0) as u8));
+        }
+    });
+    let first = folder.look("first.png", &as_format(&painted, ImageFormat::Png));
+    let copy = folder.look("copy.jpg", &jpeg(&blocky, 92));
+    assert_eq!(verdict(&first, &copy), Some(MatchLevel::Resaved));
+}
+
 #[test]
 fn a_changed_letter_makes_another_page() {
     let folder = Folder::new();

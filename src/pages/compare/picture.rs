@@ -264,6 +264,11 @@ pub fn toolbar(shown: Shown) -> impl IntoElement {
         })))
 }
 
+/// How many letters fit where `letters` do at the usual text size.
+fn at_most(letters: f32) -> usize {
+    (letters / font_scale().max(1.0)) as usize
+}
+
 /// The most copies to list side by side.
 const LISTED: usize = 3;
 
@@ -288,10 +293,12 @@ fn against(shown: Shown) -> impl IntoElement {
         let label = text("Against").flex_none().text_color(muted);
         let choice = if one_of_few {
             segments("Compare against")
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
                 .children(others.into_iter().map(|item| {
                     let id = item.id;
                     segment()
-                        .label(format::shorten(&item.full_name(), 34))
+                        .label(format::shorten(&item.full_name(), at_most(34.0)))
                         .selected(move || is_on(id))
                         .on_select(move || choose(id))
                 }))
@@ -321,7 +328,7 @@ fn against_menu(
     let now = move || {
         let name = names.iter().find(|(id, _)| is_on(*id));
         name.map_or("Choose a copy".into(), |(_, name)| {
-            format::shorten(name, 40)
+            format::shorten(name, at_most(40.0))
         })
     };
     popover()
@@ -392,8 +399,8 @@ pub fn picture(shown: Shown) -> impl IntoElement {
         .child(half(store, wipe, left, Side::Left))
         .child(mover(wipe))
         .child(handle(wipe, left, right))
-        .child(name_tag(shown, left).left(px(14.0)))
-        .child(name_tag(shown, right).right(px(14.0)))
+        .child(name_tag(shown, left, Side::Left))
+        .child(name_tag(shown, right, Side::Right))
 }
 
 fn roll(wipe: Wipe, e: &WheelEvent) {
@@ -550,19 +557,19 @@ fn handle(wipe: Wipe, left: Memo<Option<Item>>, right: Memo<Option<Item>>) -> im
         .inset_0()
         .pointer_events(PointerEvents::BoxNone)
         .track_style(move |s| {
-            s.size_full()
-                .cursor(Cursor::EwResize)
-                .pointer_events(move || {
-                    if wipe.is_larger() {
-                        PointerEvents::BoxNone
-                    } else {
-                        PointerEvents::Auto
-                    }
-                })
+            s.flex_1().cursor(Cursor::EwResize).pointer_events(move || {
+                if wipe.is_larger() {
+                    PointerEvents::BoxNone
+                } else {
+                    PointerEvents::Auto
+                }
+            })
         })
+        .indicator_style(|s| s.absolute().inset_0())
         .thumb_style(|s| s.w(px(40.0)).h_full().cursor(Cursor::EwResize))
         .render_thumb(|_| {
             view()
+                .flex_1()
                 .items_center()
                 .justify_center()
                 .child(
@@ -601,7 +608,7 @@ fn handle(wipe: Wipe, left: Memo<Option<Item>>, right: Memo<Option<Item>>) -> im
 }
 
 /// A copy's name and size, over its side of the picture.
-fn name_tag(shown: Shown, item: Memo<Option<Item>>) -> View {
+fn name_tag(shown: Shown, item: Memo<Option<Item>>, side: Side) -> View {
     let store = shown.store;
     let id = computed(move || item.with(|item| item.as_ref().map(|item| item.id)));
     let read = move |read: fn(&Item) -> String| {
@@ -623,18 +630,22 @@ fn name_tag(shown: Shown, item: Memo<Option<Item>>) -> View {
     view()
         .absolute()
         .bottom(px(14.0))
+        .map(|tag| match side {
+            Side::Left => tag.left(px(14.0)).items_start(),
+            Side::Right => tag.right(px(14.0)).items_end(),
+        })
         .max_w(relative(0.44))
         .gap(px(8.0))
         .pointer_events(PointerEvents::BoxNone)
         .child(when(is_video, move || {
             button()
-                .label("Play in your player")
+                .label("Open in video player")
                 .variant(ButtonVariant::Strip)
                 .icon(IconName::Play)
                 .accessibility_label(move || {
                     let name = item.with(|item| item.as_ref().map(Item::full_name));
                     Some(SharedString::from(format!(
-                        "Play {} in your video player",
+                        "Open {} in your video player",
                         name.unwrap_or_default()
                     )))
                 })
@@ -649,6 +660,8 @@ fn name_tag(shown: Shown, item: Memo<Option<Item>>) -> View {
         }))
         .child(
             view()
+                .max_w_full()
+                .when(side == Side::Right, View::items_end)
                 .px(px(12.0))
                 .py(px(8.0))
                 .rounded(radius_strip)
@@ -658,6 +671,7 @@ fn name_tag(shown: Shown, item: Memo<Option<Item>>) -> View {
                 .pointer_events(PointerEvents::None)
                 .child(
                     view()
+                        .max_w_full()
                         .flex_row()
                         .items_center()
                         .gap(px(8.0))
@@ -676,9 +690,25 @@ fn name_tag(shown: Shown, item: Memo<Option<Item>>) -> View {
                 .child(
                     text(read(Item::measures))
                         .text_color(badge_muted)
+                        .number_of_lines(1u32)
+                        .text_overflow(nsh_core::EllipsizeMode::Middle)
+                        .when(side == Side::Right, Text::text_right)
                         .tabular_nums(),
                 ),
         )
+}
+
+/// Says what a video's pictures are, under them.
+pub fn stills_note(shown: Shown) -> impl IntoElement {
+    let video = move || {
+        let facts = shown.facts.get();
+        facts.is_some_and(|facts| facts.items.iter().any(|item| item.video))
+    };
+    when(video, || {
+        text("These are stills from the same moment of each video.")
+            .type_small()
+            .text_color(muted)
+    })
 }
 
 /// Has the next group's pictures made while the user looks at this one.

@@ -61,6 +61,8 @@ pub fn keep(shown: Shown) -> impl IntoElement {
                     let id = *id;
                     let option = option(id);
                     row(radio()
+                        .items_center()
+                        .gap(px(12.0))
                         .label(read(option, |o| o.label.clone()))
                         .note(move || Some(read(option, |o| o.note.clone())()))
                         .checked(move || {
@@ -71,6 +73,8 @@ pub fn keep(shown: Shown) -> impl IntoElement {
                         .on_select(move || shown.keep(vec![id])))
                 }))
                 .child(row(radio()
+                    .items_center()
+                    .gap(px(12.0))
                     .label(facts::all_of(many))
                     .note("Nothing in this group moves")
                     .checked(move || kept.with(|kept| kept.len()) == many)
@@ -86,6 +90,8 @@ pub fn keep(shown: Shown) -> impl IntoElement {
                 let option = option(id);
                 let on = move || option.with(|o| o.as_ref().is_some_and(|o| o.kept));
                 row(checkbox()
+                    .self_stretch()
+                    .gap(px(12.0))
                     .label(read(option, |o| o.label.clone()))
                     .note(move || Some(read(option, |o| o.note.clone())()))
                     .checked(on)
@@ -188,12 +194,14 @@ fn footnote(shown: Shown, copies: usize) -> SharedString {
         return "The other copies are in the trash folder. Restore them there to choose again."
             .into();
     }
-    format!(
-        "On the keyboard, 1 to {} keep one copy and 0 keeps {}. N and P go to the next and the previous group, Z zooms.",
-        copies.min(9),
-        facts::all_of(copies).to_lowercase(),
-    )
-    .into()
+    let numbers = if copies == 2 {
+        "1 and 2".into()
+    } else {
+        format!("1 to {}", copies.min(9))
+    };
+    let all = facts::all_of(copies).to_lowercase();
+    format!("Keys: {numbers} keep one copy, 0 keeps {all}, N and P change the group, Z zooms.")
+        .into()
 }
 
 fn options(shown: Shown) -> Rc<[Choice]> {

@@ -115,6 +115,10 @@ impl Demo {
             page => {
                 store.show(report());
                 match page {
+                    "crowd" => {
+                        store.show(crowd());
+                        store.go(Page::Compare(0));
+                    }
                     "compare" => store.go(Page::Compare(0)),
                     "trash" => store.go(Page::Trash),
                     "moved" | "stuck" => {
@@ -394,6 +398,43 @@ pub fn thousands(groups: usize) -> ScanReport {
         skipped("Camera Roll/IMG_0002.HEIC", SkipReason::CloudOnly),
     ];
     many
+}
+
+/// `DUPE_DEMO=crowd`: a comparison of thirty copies with long names, and one
+/// of similar shots after it.
+fn crowd() -> ScanReport {
+    let sample = report();
+    let mut crowd = ScanReport {
+        root: sample.root.clone(),
+        scanned: sample.scanned,
+        ..ScanReport::default()
+    };
+    let names = [
+        "IMG_4410 (1).HEIC",
+        "IMG_4410 from the hut above the valley, second morning, edited - Copy (3).jpg",
+        "IMG_4410_very_long_name_without_a_single_space_in_it_as_some_apps_write_them.jpg",
+        "IMG_4410.jpg",
+    ];
+    for at in 0..30 {
+        let mut file = sample.files[usize::from(at % names.len() != 0)].clone();
+        let name = names[at % names.len()];
+        file.rel = Path::new(["Camera Roll", "Backups/Old phone/DCIM", "Downloads"][at % 3])
+            .join(format!("{at:02}"))
+            .join(name);
+        file.path = crowd.root.join(&file.rel);
+        file.size += at as u64 * 90_000;
+        crowd.files.push(file);
+    }
+    crowd.groups.push(Group {
+        level: MatchLevel::Resaved,
+        files: (0..30).collect(),
+    });
+    crowd.files.extend(sample.files[3..5].iter().cloned());
+    crowd.groups.push(Group {
+        level: MatchLevel::Similar,
+        files: vec![30, 31],
+    });
+    crowd
 }
 
 /// The scan of the design's second screen.

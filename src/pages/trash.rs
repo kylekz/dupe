@@ -19,6 +19,8 @@ use crate::{
 const TABLE_WIDTH: f32 = 1160.0;
 /// The shares of the table's columns: file, came from, kept instead, size, put back.
 const COLUMNS: [f32; 5] = [0.34, 0.17, 0.25, 0.11, 0.13];
+/// The same with large text, where names can be cut and a size cannot.
+const LARGE_COLUMNS: [f32; 5] = [0.3, 0.16, 0.22, 0.14, 0.18];
 
 /// The system's own words for showing a folder.
 const SHOW: &str = if cfg!(windows) {
@@ -394,12 +396,13 @@ fn note(
 
 /// A cell of column `at`.
 fn cell(at: usize) -> View {
+    let large = || font_scale() > 1.25;
     view()
-        .flex_grow(COLUMNS[at])
+        .flex_grow(move || if large() { LARGE_COLUMNS } else { COLUMNS }[at])
         .flex_shrink(1.0)
         .basis(px(0.0))
         .min_w(px(0.0))
-        .px(px(16.0))
+        .px(move || px(if large() { 10.0 } else { 16.0 }))
         .when(at >= 3, |cell| cell.items_end())
 }
 
@@ -504,7 +507,7 @@ fn file(
                     .text_overflow(nsh_core::EllipsizeMode::Middle),
             ),
         )
-        .child(cell(3).child(text(read(|f| format::bytes(f.entry.size)))))
+        .child(cell(3).child(text(read(|f| format::bytes(f.entry.size))).whitespace_nowrap()))
         .child(
             cell(4).child(
                 button()

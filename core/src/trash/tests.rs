@@ -1,7 +1,6 @@
 //! Real files in temporary folders, with faults and crashes put in at every step.
 
 use std::{
-    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -18,7 +17,7 @@ mod rules;
 /// What the code under test calls between its steps.
 pub(super) mod fault {
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         io,
         panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     };
@@ -27,6 +26,18 @@ pub(super) mod fault {
 
     thread_local! {
         static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+        static NUMBERS: Cell<bool> = const { Cell::new(true) };
+    }
+
+    /// False while a test plays a drive that has no file numbers.
+    pub(crate) fn has_numbers() -> bool {
+        NUMBERS.get()
+    }
+
+    pub(crate) fn without_numbers(body: impl FnOnce()) {
+        NUMBERS.set(false);
+        body();
+        NUMBERS.set(true);
     }
 
     pub(crate) fn point(name: &str) -> io::Result<()> {
@@ -66,23 +77,6 @@ pub(super) mod fault {
             Err(crash) if crash.is::<Crash>() => None,
             Err(failure) => resume_unwind(failure),
         }
-    }
-
-    /// Runs `body` and crashes at its step number `at`, from 0.
-    pub(crate) fn crash_at<T>(at: usize, body: impl FnOnce() -> T) -> Option<T> {
-        let mut step = 0;
-        until_crash(|| {
-            with(
-                move |_| {
-                    if step == at {
-                        crash();
-                    }
-                    step += 1;
-                    Ok(())
-                },
-                body,
-            )
-        })
     }
 }
 

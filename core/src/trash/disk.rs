@@ -91,6 +91,8 @@ impl Mark {
             return Err(changed());
         }
         let identity = sys::identity(&sys::real(path)).ok().flatten();
+        #[cfg(test)]
+        let identity = identity.filter(|_| super::tests::fault::has_numbers());
         Ok(Self {
             size: meta.len(),
             modified_ms: meta.modified().ok().map(to_ms),

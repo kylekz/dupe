@@ -43,24 +43,31 @@ fn assert_true(world: &World, journal: &Journal) {
     assert_eq!(original_there + listed.len(), 2, "{:?}", world.files());
 }
 
+/// Runs `body` with `hook`, and crashes when `steps` steps are done.
+fn crash_after<T>(
+    steps: usize,
+    mut hook: impl FnMut(&str) -> io::Result<()> + 'static,
+    body: impl FnOnce() -> T,
+) -> Option<T> {
+    let mut step = 0;
+    let hook = move |name: &str| {
+        step += 1;
+        if step > steps {
+            fault::crash();
+        }
+        hook(name)
+    };
+    fault::until_crash(|| fault::with(hook, body))
+}
+
 fn crash_everywhere(hook: fn(&str) -> io::Result<()>) {
     let mut steps = 0;
     loop {
         let world = World::new();
         let (moves, renames) = scene(&world);
         let before = contents(&world);
-        let mut step = 0;
-        let finished = fault::until_crash(|| {
-            fault::with(
-                move |name| {
-                    step += 1;
-                    if step > steps {
-                        fault::crash();
-                    }
-                    hook(name)
-                },
-                || world.run_all(&in_scanned(), &moves, &renames),
-            )
+        let finished = crash_after(steps, hook, || {
+            world.run_all(&in_scanned(), &moves, &renames)
         });
         // As it was found, then with the next start's clearing up.
         assert_true(&world, &world.untouched_journal());
@@ -99,6 +106,69 @@ fn a_crash_at_any_step_of_a_clean_up_to_another_drive() {
 }
 
 #[test]
+fn a_crash_on_a_drive_without_file_numbers() {
+    fault::without_numbers(|| crash_everywhere(|_| Ok(())));
+}
+
+/// Without numbers dupe cannot be sure which copy is spare, so both may stay.
+#[test]
+fn a_crash_between_drives_without_file_numbers() {
+    fault::without_numbers(|| {
+        for step in 0.. {
+            let world = World::new();
+            let (moves, renames) = scene(&world);
+            let before = contents(&world);
+            let finished = crash_after(step, apart, || {
+                world.run_all(&in_scanned(), &moves, &renames)
+            });
+            world.journal();
+            for (content, count) in &before {
+                assert!(contents(&world)[content] >= *count, "after step {step}");
+            }
+            if finished.is_some() {
+                break;
+            }
+        }
+    });
+}
+
+#[test]
+fn a_crash_after_the_name_was_taken_at_the_last_moment() {
+    for between_drives in [false, true] {
+        for step in 0.. {
+            let world = World::new();
+            let kept = world.write("k.jpg", "one");
+            let loser = world.write("a.jpg", "one");
+            let taken = world.path("!trash/a.jpg");
+            let hook = move |name: &str| {
+                if name == "move" && !taken.exists() {
+                    fs::write(&taken, "just saved here")?;
+                }
+                if between_drives { apart(name) } else { Ok(()) }
+            };
+            let moves = [ask(&loser, &kept)];
+            let finished = crash_after(step, hook, || world.run(&in_scanned(), &moves));
+            for journal in [world.untouched_journal(), world.journal()] {
+                let listed: Vec<PathBuf> = journal.batches().iter().flat_map(trashed).collect();
+                if loser.exists() {
+                    assert_eq!(listed, Vec::<PathBuf>::new(), "after step {step}");
+                } else {
+                    assert_eq!(
+                        listed,
+                        [world.path("!trash/a (2).jpg")],
+                        "after step {step}"
+                    );
+                }
+            }
+            assert_eq!(contents(&world)["one"], 2, "after step {step}");
+            if finished.is_some() {
+                break;
+            }
+        }
+    }
+}
+
+#[test]
 fn a_crash_at_any_step_of_a_restore() {
     for hook in [|_: &str| Ok(()), apart] {
         let mut steps = 0;
@@ -107,19 +177,9 @@ fn a_crash_at_any_step_of_a_restore() {
             let (moves, renames) = scene(&world);
             let before = contents(&world);
             let (batch, _) = world.run_all(&in_scanned(), &moves, &renames);
-            let mut step = 0;
             let journal = world.journal();
-            let finished = fault::until_crash(|| {
-                fault::with(
-                    move |name| {
-                        step += 1;
-                        if step > steps {
-                            fault::crash();
-                        }
-                        hook(name)
-                    },
-                    || journal.restore(&batch.id, &trashed(&batch)).unwrap(),
-                )
+            let finished = crash_after(steps, hook, || {
+                journal.restore(&batch.id, &trashed(&batch)).unwrap()
             });
             drop(journal);
             let journal = world.journal();
@@ -152,21 +212,11 @@ fn a_crash_while_clearing_up_after_a_crash() {
             let world = World::new();
             let (moves, renames) = scene(&world);
             let before = contents(&world);
-            let mut step = 0;
-            finished = fault::until_crash(|| {
-                fault::with(
-                    move |name| {
-                        step += 1;
-                        if step > first {
-                            fault::crash();
-                        }
-                        apart(name)
-                    },
-                    || world.run_all(&in_scanned(), &moves, &renames),
-                )
+            finished = crash_after(first, apart, || {
+                world.run_all(&in_scanned(), &moves, &renames)
             })
             .is_some();
-            let cleared = fault::crash_at(second, || world.journal()).is_some();
+            let cleared = crash_after(second, |_| Ok(()), || world.journal()).is_some();
             let journal = world.journal();
             assert_eq!(contents(&world), before, "after steps {first}, {second}");
             assert_true(&world, &journal);
@@ -370,4 +420,35 @@ fn a_kept_copy_under_the_old_name_is_not_the_original() {
     let before = contents(&world);
     assert_eq!(world.journal().batches(), [batch]);
     assert_eq!(contents(&world), before);
+}
+
+/// A network drive can do as asked and lose the answer. The copy must never
+/// go on the word of an error alone.
+#[test]
+fn an_original_that_went_although_the_drive_says_not() {
+    for whole_folder in [false, true] {
+        let world = World::new();
+        let kept = world.write("k.jpg", "one");
+        let loser = world.write("2024/a.jpg", "one");
+        let original = loser.clone();
+        let hook = move |name: &str| {
+            if name == "remove original" {
+                fs::remove_file(&original)?;
+                if whole_folder {
+                    fs::remove_dir(original.parent().unwrap())?;
+                }
+                return Err(io::Error::other("the network went away"));
+            }
+            apart(name)
+        };
+        let (batch, report) = fault::with(hook, || world.run(&in_scanned(), &[ask(&loser, &kept)]));
+        assert_eq!(report.done.len(), usize::from(!whole_folder));
+        assert_eq!(world.files()["!trash/2024/a.jpg"], "one");
+        assert_eq!(
+            batch.entries.len(),
+            1,
+            "it is in the trash folder, so it is listed"
+        );
+        assert_eq!(world.journal().batches(), [batch]);
+    }
 }

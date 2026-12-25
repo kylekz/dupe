@@ -8,7 +8,7 @@
 //!   the files together tell what happened, so no entry has to be up to date.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::{OsStr, OsString},
     fmt, fs, io,
     path::{Path, PathBuf},
@@ -335,7 +335,7 @@ impl Journal {
             out_of_reach: Vec::new(),
         };
         let mut full = false;
-        let mut failed = Vec::new();
+        let mut failed = HashSet::new();
         for (index, request) in moves.iter().enumerate() {
             if let Some(item) = planned[index] {
                 let result = if full {
@@ -351,7 +351,7 @@ impl Journal {
                     Err(stop) => {
                         // With a copy left behind it stays planned, to be looked at again later.
                         if !matches!(stop, Stop::LeftCopy(_)) {
-                            failed.push(item);
+                            failed.insert(item);
                         }
                         let trouble = match stop {
                             Stop::Taken => no_name(),
@@ -371,14 +371,15 @@ impl Journal {
             mut record,
             ..
         } = run;
-        let made: HashSet<String> = record.made.iter().map(|path| paths::key(path)).collect();
-        for &item in &failed {
-            remove_empty_folders(&record.entries[item].trashed, &made);
-        }
+        let made = keys(&record.made);
         let mut item = 0;
-        record.entries.retain(|_| {
+        record.entries.retain(|entry| {
+            let failed = failed.contains(&item);
+            if failed {
+                remove_empty_folders(&entry.trashed, &made);
+            }
             item += 1;
-            !failed.contains(&(item - 1))
+            !failed
         });
         // A kept file may now take the name of one that left, and look just like
         // it. What moved must be on disk before that, or a crash could mix them up.
@@ -424,21 +425,27 @@ impl Journal {
         }
         let records = record::load_all(&self.dir);
         let (mut record, present) = find(&records, batch)?;
-        let made: HashSet<String> = (records.iter())
-            .flat_map(|record| record.made.iter().map(|path| paths::key(path)))
+        let made = keys(records.iter().flat_map(|record| &record.made));
+        let items: HashMap<String, usize> = (record.entries.iter().enumerate())
+            .map(|(index, item)| (paths::key(&item.trashed), index))
+            .filter(|(key, _)| present.contains(key))
+            .collect();
+        let mut kept: BTreeMap<String, KeptName> = std::mem::take(&mut record.renames)
+            .into_iter()
+            .map(|name| (paths::key(&name.to), name))
             .collect();
         let mut mover = Mover::new(&self.dir);
         let mut report = Report::default();
         let mut full = false;
         for path in trashed {
-            let key = paths::key(path);
-            let item = (record.entries.iter())
-                .position(|item| paths::key(&item.trashed) == key)
-                .filter(|_| present.contains(&key));
-            let result = match item {
+            let result = match items.get(&paths::key(path)) {
                 None => Err(Trouble::Changed),
                 Some(_) if full => Err(Trouble::DiskFull),
-                Some(item) => restore_one(&mut mover, &mut record, item),
+                Some(&item) => {
+                    let item = &mut record.entries[item];
+                    let name = format!("{}-{}r", record.id, item.number);
+                    restore_one(&mut mover, item, &mut kept, &name)
+                }
             };
             match result {
                 Ok(moved) => {
@@ -452,6 +459,7 @@ impl Journal {
                 }
             }
         }
+        record.renames = kept.into_values().collect();
         // Whether a file is in the trash folder is read from the disk, so this may fail.
         let _ = record.write(&self.dir);
         Ok(report)
@@ -463,18 +471,12 @@ impl Journal {
         let _lock = self.lock()?;
         let records = record::load_all(&self.dir);
         let (mut record, _) = find(&records, batch)?;
-        let gone: HashSet<String> = trashed
-            .iter()
-            .filter(|path| !disk::is_there(path))
-            .map(|path| paths::key(path))
-            .collect();
+        let gone = keys(trashed.iter().filter(|path| !disk::is_there(path)));
         record
             .entries
             .retain(|item| !gone.contains(&paths::key(&item.trashed)));
         record.write(&self.dir)?;
-        let made: HashSet<String> = (records.iter())
-            .flat_map(|record| record.made.iter().map(|path| paths::key(path)))
-            .collect();
+        let made = keys(records.iter().flat_map(|record| &record.made));
         for path in trashed {
             remove_empty_folders(path, &made);
         }
@@ -561,6 +563,10 @@ impl Journal {
     }
 }
 
+fn keys<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> HashSet<String> {
+    paths.into_iter().map(|path| paths::key(path)).collect()
+}
+
 /// The record called `batch`, with the keys of its files that are in the trash folder.
 fn find(records: &[Record], batch: &str) -> io::Result<(Record, HashSet<String>)> {
     let index = records
@@ -573,13 +579,8 @@ fn find(records: &[Record], batch: &str) -> io::Result<(Record, HashSet<String>)
             )
         })?;
     let present = record::in_trash(records).swap_remove(index);
-    Ok((
-        records[index].clone(),
-        present
-            .iter()
-            .map(|entry| paths::key(&entry.trashed))
-            .collect(),
-    ))
+    let present = keys(present.iter().map(|entry| &entry.trashed));
+    Ok((records[index].clone(), present))
 }
 
 impl Record {
@@ -623,12 +624,11 @@ impl Record {
                 if folders.insert(paths::key(&folder)) {
                     self.folders.push(folder);
                 }
-                for folder in trashed.ancestors().skip(1) {
-                    if !looked_at.insert(paths::key(folder)) || disk::is_there(folder) {
-                        break;
-                    }
-                    self.made.push(folder.to_path_buf());
-                }
+                let missing = trashed
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|folder| looked_at.insert(paths::key(folder)));
+                self.made.extend(not_there(missing));
                 self.entries.push(Item {
                     number,
                     original,
@@ -877,48 +877,68 @@ fn rename_kept(mover: &mut Mover, record: &mut Record, report: &mut Report) {
     });
 }
 
-/// Puts one file back. Gives where it is now when that is not its old path.
+/// Puts one file back. `kept` is the kept files under their new names, by
+/// those; `name` is this move's own. Gives where the file is now when that is
+/// not its old path.
 fn restore_one(
     mover: &mut Mover,
-    record: &mut Record,
-    index: usize,
+    item: &mut Item,
+    kept: &mut BTreeMap<String, KeptName>,
+    name: &str,
 ) -> Result<Option<Renamed>, Trouble> {
-    let item = &record.entries[index];
-    let (original, trashed) = (item.original.clone(), item.trashed.clone());
-    let name = format!("{}-{}r", record.id, item.number);
-    if let Some(folder) = original.parent() {
-        disk::make_folders(folder).map_err(|error| no_folder(&error))?;
-    }
-    if disk::is_there(&original)
-        && let Some(kept) = (record.renames.iter())
-            .position(|name| paths::same(&name.to, &original) && name.is_there())
-    {
-        let name = &record.renames[kept];
-        match mover.rename(&name.to, &name.from) {
-            Ok(()) => {
-                record.renames.remove(kept);
+    let original = &item.original;
+    let missing: Vec<PathBuf> = not_there(original.ancestors().skip(1)).collect();
+    let result = (|| {
+        if let Some(folder) = original.parent() {
+            disk::make_folders(folder).map_err(|error| no_folder(&error))?;
+        }
+        let key = paths::key(original);
+        if let Some(name) = kept.get(&key).filter(|name| name.is_there()) {
+            match mover.rename(&name.to, &name.from) {
+                Ok(()) => {
+                    kept.remove(&key);
+                }
+                // Its own name is taken too, so it stays and the other gets the mark.
+                Err(Stop::Taken) => {}
+                Err(Stop::Trouble(trouble) | Stop::LeftCopy(trouble)) => return Err(trouble),
             }
-            // Its own name is taken too, so it stays and the other gets the mark.
-            Err(Stop::Taken) => {}
-            Err(Stop::Trouble(trouble) | Stop::LeftCopy(trouble)) => return Err(trouble),
+        }
+        let mut to = original.clone();
+        for _ in 0..MAX_TRIES {
+            match mover.carry(&item.trashed, &to, name, true) {
+                Ok(()) => return Ok(to),
+                Err(Stop::Taken) => {
+                    to = free_name(original, " (restored)", |path| !disk::is_there(path))
+                        .ok_or_else(no_name)?;
+                }
+                Err(Stop::Trouble(_)) if !disk::is_there(&item.trashed) => {
+                    return Err(Trouble::Changed);
+                }
+                Err(Stop::Trouble(trouble) | Stop::LeftCopy(trouble)) => return Err(trouble),
+            }
+        }
+        Err(no_name())
+    })();
+    match result {
+        Ok(to) => {
+            item.state = EntryState::Restored;
+            Ok((to != *original).then(|| Renamed {
+                from: original.clone(),
+                to,
+            }))
+        }
+        Err(trouble) => {
+            remove_empty_folders(original, &keys(&missing));
+            Err(trouble)
         }
     }
-    let mut to = original.clone();
-    for _ in 0..MAX_TRIES {
-        match mover.carry(&trashed, &to, &name, true) {
-            Ok(()) => {
-                record.entries[index].state = EntryState::Restored;
-                return Ok((to != original).then_some(Renamed { from: original, to }));
-            }
-            Err(Stop::Taken) => {
-                to = free_name(&original, " (restored)", |path| !disk::is_there(path))
-                    .ok_or_else(no_name)?;
-            }
-            Err(Stop::Trouble(_)) if !disk::is_there(&trashed) => return Err(Trouble::Changed),
-            Err(Stop::Trouble(trouble) | Stop::LeftCopy(trouble)) => return Err(trouble),
-        }
-    }
-    Err(no_name())
+}
+
+/// The first of `folders`, from the inside out, up to one that is there.
+fn not_there<'a>(folders: impl Iterator<Item = &'a Path>) -> impl Iterator<Item = PathBuf> {
+    folders
+        .take_while(|folder| !disk::is_there(folder))
+        .map(Path::to_path_buf)
 }
 
 /// Removes the folders above `file` that dupe made and that are empty now.

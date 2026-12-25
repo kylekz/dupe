@@ -104,6 +104,17 @@ pub(crate) fn resolved(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+/// Whether `path` is in `folder` and not `folder` itself.
+pub(crate) fn inside(folder: &Path, path: &Path) -> bool {
+    below(folder, path).is_some_and(|rest| !rest.as_os_str().is_empty())
+}
+
+/// Whether `path` is `folder` or in it, by whichever name of theirs that shows:
+/// one drive can have two letters, and one share two names.
+pub(crate) fn holds(folder: &Path, path: &Path) -> bool {
+    below(folder, path).is_some() || below(&resolved(folder), &resolved(path)).is_some()
+}
+
 /// Paths in JSON: text when the path is Unicode, else its raw units, so that no
 /// name a file system allows can keep a clean-up out of the record.
 pub(crate) mod text {

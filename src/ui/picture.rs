@@ -38,7 +38,8 @@ pub fn Thumb(props: ThumbProps, _cx: Scope<NoEvent>) -> impl IntoElement {
     let broken = signal(None::<SharedString>);
     let given = computed(move || props.src.get().filter(|_| !props.failed.get()));
     let shown = computed(move || given.get().filter(|_| given.get() != broken.get()));
-    let missing = move || props.failed.get() || broken.with(Option::is_some);
+    // Asked only while nothing is shown: then a file that is given did not load.
+    let missing = move || props.failed.get() || given.with(Option::is_some);
     view()
         .overflow_hidden()
         .rounded(radius_picture)

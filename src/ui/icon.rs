@@ -29,6 +29,7 @@ icons! {
     Trash = "trash",
     Folder = "folder",
     ChevronLeft = "chevron-left",
+    ChevronRight = "chevron-right",
     ChevronUp = "chevron-up",
     ChevronDown = "chevron-down",
     Wipe = "wipe",

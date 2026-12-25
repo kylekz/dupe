@@ -74,15 +74,16 @@ pub enum Filter {
     All,
     NeedsPick,
     Identical,
-    /// Resized or re-saved, and similar shots.
     Resaved,
     Videos,
+    /// Similar shots, which are not copies. Offered only when there are any.
+    Similar,
     /// With a file the last clean-up could not move. Offered only when there are any.
     NotMoved,
 }
 
 impl Filter {
-    /// The ones always offered.
+    /// The ones always offered. The others follow them when there is something in them.
     pub const ALL: [Self; 5] = [
         Self::All,
         Self::NeedsPick,
@@ -91,6 +92,8 @@ impl Filter {
         Self::Videos,
     ];
 
+    pub const SOMETIMES: [Self; 2] = [Self::Similar, Self::NotMoved];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::All => "All",
@@ -98,6 +101,7 @@ impl Filter {
             Self::Identical => "Identical",
             Self::Resaved => "Resized or re-saved",
             Self::Videos => "Videos",
+            Self::Similar => "Similar shots",
             Self::NotMoved => "Not moved",
         }
     }

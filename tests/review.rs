@@ -233,7 +233,7 @@ fn a_file_that_did_not_move_says_so_and_can_be_found_and_tried_again() {
         app.shows("8 files moved, 2 stayed where they are. The reasons are under their pictures.")
     );
     app.press("Show 2 not moved").unwrap();
-    app.wait_for("Not moved. It changed or went away in the meantime.")
+    app.wait_for("Not moved. It changed or went away in the meantime. Scan again to include it.")
         .unwrap();
     assert_eq!(count(&app, r"label:/^Compare the copies of/"), 2);
     app.press("Move 2 files").unwrap();

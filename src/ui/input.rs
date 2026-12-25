@@ -30,6 +30,7 @@ pub fn TextInput(props: TextInputProps, cx: Scope<TextInputEvent>) -> impl IntoE
     base::input()
         .value(move || props.value.get().to_string())
         .placeholder(move || props.placeholder.get().unwrap_or_default().to_string())
+        .placeholder_color(|| if dark() { muted().dark } else { muted().light })
         .label(props.label)
         .on_change(move |text: &str| cx.emit(TextInputEvent::Change(text.to_owned())))
         .h(|| px(34.0 * font_scale().max(1.0)))

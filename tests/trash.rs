@@ -38,7 +38,11 @@ fn every_file_says_where_it_was_and_what_stayed() {
         &*trash,
         &from,
         "157 MB",
-        "These still take up space until you empty this folder and the system’s trash.",
+        if cfg!(windows) {
+            "These still take up space until you empty this folder and the Recycle Bin."
+        } else {
+            "These still take up space until you empty this folder and the system’s trash."
+        },
         "IMG_4410 - Copy.jpg",
         "Iceland 2023",
         // The kept copy under its new name, and with its folder when it has

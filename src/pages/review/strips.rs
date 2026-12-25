@@ -2,7 +2,10 @@
 
 use std::{rc::Rc, time::Duration};
 
-use dupe_core::{FileId, GroupId, MatchLevel, MediaKind, ScanReport, SkipReason, rules::DecidedBy};
+use dupe_core::{
+    FileId, GroupId, MatchLevel, MediaKind, ScanReport, SkipReason, rules::DecidedBy,
+    trash::Trouble,
+};
 use nsh_core::{
     EllipsizeMode,
     element::desktop::{MenuItem, popup_menu_at},
@@ -162,11 +165,12 @@ fn filters(store: Store, choose: impl Fn(Filter) + Copy + 'static) -> impl IntoE
         .px(px(LEFT))
         .pb(px(10.0))
         .children(Filter::ALL.map(one))
-        // Only when a move left something behind.
-        .child(when(
-            move || count(Filter::NotMoved) > 0 || store.filter() == Filter::NotMoved,
-            move || one(Filter::NotMoved),
-        ))
+        .children(Filter::SOMETIMES.map(|filter| {
+            when(
+                move || count(filter) > 0 || store.filter() == filter,
+                move || one(filter),
+            )
+        }))
 }
 
 /// The filter lets nothing through.
@@ -183,9 +187,10 @@ fn nothing_here(store: Store, choose: impl Fn(Filter) + Copy + 'static) -> impl 
         ),
         Filter::Resaved => (
             "Nothing resized or re-saved",
-            "Every group found is of identical files.",
+            "The copies found are all identical files.",
         ),
         Filter::Videos => ("No videos", "Every group found is of pictures."),
+        Filter::Similar => ("No similar shots", "Every group found is of copies."),
         Filter::NotMoved => ("Everything moved", "No file was left behind."),
     });
     view()
@@ -546,10 +551,13 @@ fn frame(
     });
     // Why the last move left it, or its old name, as it was.
     let trouble = computed(move || {
-        let trouble = store.stayed(id.get()?)?;
-        let why = &trouble;
+        let why = store.stayed(id.get()?)?;
         if to_trash.get() {
-            Some(format!("Not moved. {why}"))
+            let again = match why {
+                Trouble::Changed => " Scan again to include it.",
+                _ => "",
+            };
+            Some(format!("Not moved. {why}{again}"))
         } else if kept.get() {
             Some(format!("Kept its old name. {why}"))
         } else {

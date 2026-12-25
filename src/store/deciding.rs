@@ -210,7 +210,8 @@ impl Store {
                         p.plan.outcomes.get(id) == Some(&Outcome::Undecided)
                     }),
                     Filter::Identical => report.groups[id].level == MatchLevel::Identical,
-                    Filter::Resaved => report.groups[id].level > MatchLevel::Identical,
+                    Filter::Resaved => report.groups[id].level == MatchLevel::Resaved,
+                    Filter::Similar => report.groups[id].level == MatchLevel::Similar,
                     Filter::Videos => kind(id) == Some(MediaKind::Video),
                     Filter::NotMoved => self.moved.with(|moved| {
                         moved.as_ref().is_some_and(|moved| {
@@ -231,7 +232,7 @@ pub fn filter_counts(store: Store) -> Memo<HashMap<Filter, usize>> {
     computed(move || {
         Filter::ALL
             .into_iter()
-            .chain([Filter::NotMoved])
+            .chain(Filter::SOMETIMES)
             .map(|filter| (filter, store.groups(filter).len()))
             .collect()
     })

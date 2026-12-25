@@ -272,10 +272,11 @@ fn heading(store: Store, listing: Memo<Rc<Listing>>, row: Memo<Option<Row>>) -> 
         }
     };
     let count = computed(move || {
-        let batch = section().and_then(|s| listing.with(|l| l.batch(s).cloned()));
-        let entries = batch.map_or(Vec::new(), |b| b.entries);
-        let left = entries.iter().filter(|e| e.state == EntryState::InTrash);
-        left.count()
+        listing.with(|l| {
+            let entries = section().and_then(|s| Some(&l.batch(s)?.entries));
+            let left = entries.into_iter().flatten();
+            left.filter(|e| e.state == EntryState::InTrash).count()
+        })
     });
     let batch =
         move || untracked(section).and_then(|s| listing.with_untracked(|l| l.batch(s).cloned()));

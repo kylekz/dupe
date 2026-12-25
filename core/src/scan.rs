@@ -49,10 +49,12 @@ const LONGEST_LIVE_CLIP_MS: u64 = 5_000;
 /// system folders or a photo library's package, and never opens a cloud-only file.
 /// Errors only when the root itself cannot be read.
 ///
-/// Hidden and empty files are left out without a word; everything else left out
-/// is in [`Listing::skipped`], folders that could not be read included. Both
-/// lists are in order of path. Meanwhile `progress` names the folder being read
-/// and counts what was skipped. Once it is cancelled, the listing is cut short.
+/// [`Listing::skipped`] has the files and folders that could not be looked at.
+/// What is not for this scan is left out without a word: hidden and empty files
+/// too. Both lists are in order of path.
+///
+/// Meanwhile `progress` names the folder being read and counts what was skipped.
+/// Once it is cancelled, the listing is cut short.
 pub fn list_media(options: &ScanOptions, progress: &Progress) -> io::Result<Listing> {
     let walk = Walk::new(options, progress);
     let mut listing = Listing::default();
@@ -251,8 +253,8 @@ impl<'a> Walk<'a> {
             if !self.options.subfolders || self.is_excluded(&rel, &name) {
                 return None;
             }
-            // Windows drops a dot or space from the end of a name, so this path
-            // could lead to another folder, whose files would seem to be there twice.
+            // Windows drops a dot or space from the end of a name, so this path could
+            // lead to the folder next to it, whose files would seem to be there twice.
             if cfg!(windows) && name.to_string_lossy().ends_with(['.', ' ']) {
                 return skip(SkipReason::Unreadable);
             }

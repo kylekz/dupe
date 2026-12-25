@@ -954,6 +954,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "image",
+ "imagesize",
  "jpeg-decoder",
  "rayon",
  "regex-lite",

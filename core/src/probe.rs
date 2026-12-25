@@ -38,7 +38,9 @@ pub fn probe(path: &Path, format: Format) -> io::Result<MediaInfo> {
     let file = File::open(path)?;
     // It may have gone to the cloud since it was listed.
     if crate::scan::is_cloud_only(&file.metadata()?) {
-        return Err(io::Error::other("this file is in the cloud only"));
+        return Err(io::Error::other(
+            "This file is in the cloud only, and reading it would download it.",
+        ));
     }
     let source = Source::of_file(file)?;
     // No file is known to cause a panic, but one that did would end every scan of
@@ -238,11 +240,16 @@ fn late_png_notes(source: &mut Source) -> Parsed<Option<Span>> {
 
 /// The size in a Windows bitmap header, which AVI videos have too.
 fn bitmap_size(source: &mut Source, at: u64) -> Parsed<(u64, u64)> {
-    if source.u32le(at)? == 12 {
-        return Ok((
-            u64::from(source.u16le(at + 4)?),
-            u64::from(source.u16le(at + 6)?),
-        ));
+    // The header's own length, which tells its version.
+    match source.u32le(at)? {
+        12 => {
+            return Ok((
+                u64::from(source.u16le(at + 4)?),
+                u64::from(source.u16le(at + 6)?),
+            ));
+        }
+        16..256 => {}
+        _ => return Err(Stop::Damaged),
     }
     let width = source.u32le(at + 4)?;
     // Negative when the rows run from the top down.

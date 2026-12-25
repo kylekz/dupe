@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Format, MatchLevel, MediaFile, MediaInfo, MediaKind, SkipReason, Skipped, probe,
     session::Progress,
+    trash::paths::{below, fold, key},
 };
 
 #[cfg(test)]
@@ -45,9 +46,9 @@ pub struct Listing {
 /// A Live Photo's clip runs for about three seconds.
 const LONGEST_LIVE_CLIP_MS: u64 = 5_000;
 
-/// Walks the folder. Never follows links or junctions, never enters hidden or
-/// system folders or a photo library's package, and never opens a cloud-only file.
-/// Errors only when the root itself cannot be read.
+/// Walks the folder. Never follows links or junctions, never enters hidden folders,
+/// the system's own or a photo library's package, and never opens a cloud-only file.
+/// Errors only when the root itself cannot be read, or is in a trash folder.
 ///
 /// [`Listing::skipped`] has the files and folders that could not be looked at.
 /// What is not for this scan is left out without a word: hidden and empty files
@@ -58,8 +59,10 @@ const LONGEST_LIVE_CLIP_MS: u64 = 5_000;
 pub fn list_media(options: &ScanOptions, progress: &Progress) -> io::Result<Listing> {
     let walk = Walk::new(options, progress);
     let mut listing = Listing::default();
-    if walk.root_is_excluded() {
-        return Ok(listing);
+    if walk.root_is_trash() {
+        return Err(io::Error::other(
+            "This is a trash folder of dupe. Its files are copies already, so they are not scanned.",
+        ));
     }
 
     let mut folders = vec![PathBuf::new()];
@@ -76,14 +79,13 @@ pub fn list_media(options: &ScanOptions, progress: &Progress) -> io::Result<List
                 .collect(),
         };
         folders.clear();
+        let known = listing.skipped.len();
         for result in results {
             folders.extend(result.folders);
             listing.files.extend(result.files);
             listing.skipped.extend(result.skipped);
         }
-        progress.update(|snapshot| {
-            snapshot.skipped = snapshot.skipped.max(listing.skipped.len());
-        });
+        progress.leave_out(listing.skipped[known..].iter().cloned());
     }
     listing.files.par_sort_unstable_by(|a, b| a.rel.cmp(&b.rel));
     listing.skipped.sort_unstable_by(|a, b| a.path.cmp(&b.path));
@@ -117,11 +119,11 @@ pub(crate) fn is_cloud_only(metadata: &Metadata) -> bool {
 struct Walk<'a> {
     options: &'a ScanOptions,
     progress: &'a Progress,
-    /// The root and the excluded folders as [`comparable`] parts, each both as
-    /// given and as the system resolves it: they may be written through
-    /// different links or drive letters.
-    roots: Vec<Vec<String>>,
-    exclude: HashSet<Vec<String>>,
+    /// The root as given and as the system resolves it: the excluded folders may be
+    /// written through other links or drive letters.
+    roots: Vec<PathBuf>,
+    /// [`key`]s of the folders not to enter, resolved and not.
+    exclude: HashSet<String>,
     exclude_names: HashSet<String>,
 }
 
@@ -135,25 +137,15 @@ struct Folder {
 
 impl<'a> Walk<'a> {
     fn new(options: &'a ScanOptions, progress: &'a Progress) -> Self {
-        let both = |path: &Path| {
-            let resolved = fs::canonicalize(path).ok();
-            [Some(path.to_owned()), resolved]
-                .into_iter()
-                .flatten()
-                .map(|path| comparable(&path))
-        };
         let programs = programs_folders();
         Self {
             options,
             progress,
             roots: both(&options.root).collect(),
-            exclude: options
-                .exclude
-                .iter()
-                // An empty path would name every folder.
-                .filter(|path| !path.as_os_str().is_empty())
+            exclude: trash_folders(options)
                 .chain(&programs)
                 .flat_map(|path| both(path))
+                .map(|path| key(&path))
                 .collect(),
             exclude_names: options
                 .exclude_names
@@ -163,16 +155,13 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Whether the root is in an excluded folder, or is one. Windows' own folders
-    /// do not count: whoever picks one means it.
-    fn root_is_excluded(&self) -> bool {
-        self.options.exclude.iter().any(|path| {
-            let folders = [Some(path.clone()), fs::canonicalize(path).ok()];
-            folders.into_iter().flatten().any(|folder| {
-                let folder = comparable(&folder);
-                !folder.is_empty() && self.roots.iter().any(|root| root.starts_with(&folder))
-            })
-        })
+    /// Windows' own folders do not count: whoever picks one means it.
+    fn root_is_trash(&self) -> bool {
+        let mut names = self.options.root.components();
+        names.any(|name| self.exclude_names.contains(&fold(name.as_os_str())))
+            || trash_folders(self.options)
+                .flat_map(|path| both(path))
+                .any(|trash| self.roots.iter().any(|root| below(&trash, root).is_some()))
     }
 
     fn unreadable(&self, rel: &Path) -> Folder {
@@ -301,11 +290,10 @@ impl<'a> Walk<'a> {
             return true;
         }
         !self.exclude.is_empty()
-            && self.roots.iter().any(|root| {
-                let mut path = root.clone();
-                path.extend(comparable(rel));
-                self.exclude.contains(&path)
-            })
+            && self
+                .roots
+                .iter()
+                .any(|root| self.exclude.contains(&key(&root.join(rel))))
     }
 
     /// Opens the headers of the few videos that have a photo of the same name
@@ -355,9 +343,10 @@ fn is_hidden(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
+        // Not the system attribute: on its own it marks a folder with an icon of its own,
+        // which Explorer shows like any other.
         const HIDDEN: u32 = 0x2;
-        const SYSTEM: u32 = 0x4;
-        metadata.file_attributes() & (HIDDEN | SYSTEM) != 0
+        metadata.file_attributes() & HIDDEN != 0
     }
     #[cfg(target_os = "macos")]
     {
@@ -409,6 +398,19 @@ fn is_never_entered(name: &OsStr) -> bool {
             .is_some_and(|(_, extension)| PACKAGES.contains(&extension))
 }
 
+/// The excluded folders. An empty path would name every folder.
+fn trash_folders(options: &ScanOptions) -> impl Iterator<Item = &PathBuf> {
+    let folders = options.exclude.iter();
+    folders.filter(|path| !path.as_os_str().is_empty())
+}
+
+/// `path`, and where it really leads.
+fn both(path: &Path) -> impl Iterator<Item = PathBuf> {
+    [Some(path.to_owned()), fs::canonicalize(path).ok()]
+        .into_iter()
+        .flatten()
+}
+
 /// Windows and its programs, which are in plain sight when a whole drive is scanned.
 fn programs_folders() -> Vec<PathBuf> {
     if !cfg!(windows) {
@@ -425,34 +427,4 @@ fn programs_folders() -> Vec<PathBuf> {
     .filter(|path| !path.is_empty())
     .map(PathBuf::from)
     .collect()
-}
-
-/// A path's parts, equal for two paths that name the same folder.
-fn comparable(path: &Path) -> Vec<String> {
-    use std::path::{Component, Prefix};
-    path.components()
-        .filter_map(|part| match part {
-            Component::Prefix(prefix) => Some(match prefix.kind() {
-                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
-                    char::from(letter.to_ascii_lowercase()).to_string()
-                }
-                Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
-                    format!(r"\\{}\{}", fold(server), fold(share))
-                }
-                _ => fold(prefix.as_os_str()),
-            }),
-            Component::CurDir => None,
-            part => Some(fold(part.as_os_str())),
-        })
-        .collect()
-}
-
-/// A name as the system compares it: Windows and macOS do so without case.
-fn fold(name: &OsStr) -> String {
-    let name = name.to_string_lossy();
-    if cfg!(any(windows, target_os = "macos")) {
-        name.to_lowercase()
-    } else {
-        name.into_owned()
-    }
 }

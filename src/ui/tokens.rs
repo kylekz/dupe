@@ -135,6 +135,13 @@ pub trait Type: Styled {
             .tabular_nums()
     }
 
+    /// 20, semibold: the folder a scan is of.
+    fn type_large(self) -> Self {
+        self.text_size(px(20.0))
+            .line_height(px(28.0))
+            .font_weight(FontWeight::SEMIBOLD)
+    }
+
     /// 19, semibold: the heading of a section.
     fn type_heading(self) -> Self {
         self.text_size(px(19.0))

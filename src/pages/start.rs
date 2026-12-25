@@ -1,7 +1,7 @@
 use dupe_core::MatchLevel;
 use nsh_core::{EllipsizeMode, LiveRegion, element::os, platform::Os, prelude::*};
 
-use super::{back_button, place::place_picker, spacer, trash_button};
+use super::{back_button, back_keys, place::place_picker, spacer, trash_button};
 use crate::{
     app::Dragging,
     format,
@@ -13,6 +13,7 @@ use crate::{
 #[component]
 pub fn Start() -> impl IntoElement {
     let store = store();
+    back_keys(store, move || store.has_report());
     let Dragging(dragging) = use_context().expect("the window provides it");
     let scrolled = element_ref();
     effect(move || {
@@ -85,12 +86,12 @@ pub fn Start() -> impl IntoElement {
 /// is at the control itself, which may be scrolled away.
 fn missing(store: Store) -> Option<&'static str> {
     match store.folder_state() {
-        FolderState::Problem(_) => Some("Choose a folder that can be read first."),
+        FolderState::Problem(_) => Some("First choose a folder that can be read."),
         FolderState::Asked { slow: true } => Some("Waiting for the folder."),
         _ if !store.setting(|s| s.photos || s.videos) => {
-            Some("Choose photos, videos or both first.")
+            Some("First choose photos, videos or both.")
         }
-        _ if store.place_problem().is_some() => Some("Choose where duplicates can go first."),
+        _ if store.place_problem().is_some() => Some("First choose where duplicates can go."),
         _ => None,
     }
 }
@@ -105,36 +106,9 @@ fn section(label: &'static str) -> View {
     view().gap(px(14.0)).child(heading(label).type_heading())
 }
 
-/// The folder, the way to another one, and what is wrong with it.
-fn folder_box(store: Store, dragging: Signal<bool>) -> impl IntoElement {
-    let problem = computed(move || match store.folder_state() {
-        FolderState::Problem(problem) => Some(problem),
-        _ => None,
-    });
-    let slow = move || store.folder_state() == FolderState::Asked { slow: true };
-    let note = move || {
-        if dragging.get() {
-            return "Let go to use this folder instead";
-        }
-        match problem.get() {
-            Some(FolderProblem::Missing) => {
-                "This folder isn’t there. It may have been moved, or its drive isn’t connected. Choose another one, or drop one on this window."
-            }
-            Some(FolderProblem::NotAFolder) => {
-                "This is a file, not a folder. Choose the folder it is in, or drop one on this window."
-            }
-            Some(FolderProblem::Unreadable) => {
-                "Dupe can’t read this folder. Check that you may open it and that its drive is connected, or choose another one."
-            }
-            None if slow() => {
-                "Waiting for this folder to answer. Network and sleeping drives can take a while."
-            }
-            None => "Drop another folder anywhere in this window to use it instead",
-        }
-    };
+/// The dashed box a folder is dropped on. What it says and its button go in it.
+pub(super) fn drop_box() -> View {
     view()
-        .role(AccessibilityRole::Group)
-        .label("Folder to scan")
         .flex_row()
         .items_center()
         .gap(px(18.0))
@@ -143,6 +117,42 @@ fn folder_box(store: Store, dragging: Signal<bool>) -> impl IntoElement {
         .rounded(radius_card)
         .border_2()
         .border_dashed()
+        .border_color(muted)
+        .bg(panel)
+        .child(icon(IconName::Folder, 34.0))
+}
+
+/// The folder, the way to another one, and what is wrong with it.
+fn folder_box(store: Store, dragging: Signal<bool>) -> impl IntoElement {
+    let problem = computed(move || match store.folder_state() {
+        FolderState::Problem(problem) => Some(problem),
+        _ => None,
+    });
+    let slow = move || store.folder_state() == FolderState::Asked { slow: true };
+    let title = move || {
+        if dragging.get() {
+            "Let go to use this folder instead".into()
+        } else {
+            store.folder_label()
+        }
+    };
+    let note = move || -> SharedString {
+        if dragging.get() {
+            return format!("The scan is set to {} now", store.folder_label()).into();
+        }
+        match problem.get() {
+            Some(FolderProblem::Missing) => "This folder isn’t there. It may have been moved, or its drive isn’t connected.",
+            Some(FolderProblem::NotAFolder) => "This is a file, not a folder. Choose the folder it is in.",
+            Some(FolderProblem::Unreadable) => "Dupe can’t read this folder. Check that you may open it and that its drive is connected.",
+            None if slow() => "Waiting for this folder to answer. Network and sleeping drives can take a while.",
+            None => "Drop another folder anywhere in this window to use it instead",
+        }
+        .into()
+    };
+    drop_box()
+        .role(AccessibilityRole::Group)
+        .label("Folder to scan")
+        .style_when(dragging, |s| s.border_solid())
         .border_color(move || {
             if dragging.get() {
                 ink()
@@ -155,13 +165,12 @@ fn folder_box(store: Store, dragging: Signal<bool>) -> impl IntoElement {
         .bg(move || if dragging.get() { raise() } else { panel() })
         .transition_colors()
         .duration(INSTANT)
-        .child(icon(IconName::Folder, 34.0))
         .child(
             view()
                 .flex_1()
                 .min_w(px(0.0))
                 .child(
-                    text(move || store.folder_label())
+                    text(title)
                         .type_large()
                         .truncate()
                         .text_overflow(EllipsizeMode::Middle),
@@ -198,7 +207,7 @@ fn levels(store: Store) -> impl IntoElement {
             .flex_1()
             .min_w(px(0.0))
     };
-    let whole = |width| sample(width, Framing::WHOLE);
+    let whole = |width| sample_picture(width, Framing::WHOLE);
     radio_group("What counts as a duplicate?")
         .flex_row()
         .gap(px(16.0))
@@ -226,7 +235,7 @@ fn levels(store: Store) -> impl IntoElement {
                 "Similar shots too",
                 "Bursts and second tries. Dupe never picks for you here.",
             )
-            .child(sample(
+            .child(sample_picture(
                 138.0,
                 Framing {
                     zoom: 1.2,
@@ -234,7 +243,7 @@ fn levels(store: Store) -> impl IntoElement {
                     up: 0.09,
                 },
             ))
-            .child(sample(
+            .child(sample_picture(
                 138.0,
                 Framing {
                     zoom: 1.26,

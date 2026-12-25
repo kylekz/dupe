@@ -34,7 +34,7 @@ const STRIP: f32 = 325.0;
 
 /// A sample picture for an [`OptionCard`](super::OptionCard)'s strip, 3 by 2:
 /// `width` points wide, or less where the card is narrower than the design's.
-pub fn sample(width: f32, framing: Framing) -> View {
+pub fn sample_picture(width: f32, framing: Framing) -> View {
     view()
         .relative()
         .w(relative(width / STRIP))

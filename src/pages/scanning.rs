@@ -11,6 +11,7 @@ use nsh_core::{
     time::Instant,
 };
 
+use super::{back_keys, start::drop_box};
 use crate::{
     format,
     store::{Page, Preview, STAGES, Store, store},
@@ -23,6 +24,9 @@ pub fn Scanning() -> impl IntoElement {
     let store = store();
     let skipped = signal(None::<LeftOut>);
     let nothing = computed(move || store.found_nothing(|_| ()).is_some());
+    back_keys(store, move || {
+        nothing.get() && skipped.with(Option::is_none)
+    });
     page(
         header_bar().child(wordmark()).child(
             text(move || store.folder_label())
@@ -62,18 +66,10 @@ pub fn Scanning() -> impl IntoElement {
                 )
                 .child(
                     when(nothing, move || {
-                        [
-                            button()
-                                .label("Change what to look for")
-                                .size(ButtonSize::Large)
-                                .on_press(move || store.go(Page::Start)),
-                            button()
-                                .label("Choose another folder…")
-                                .shortcut("mod+o")
-                                .variant(ButtonVariant::Primary)
-                                .size(ButtonSize::Large)
-                                .on_press(move || store.browse()),
-                        ]
+                        button()
+                            .label("Change what to look for")
+                            .size(ButtonSize::Large)
+                            .on_press(move || store.go(Page::Start))
                     })
                     .otherwise(move || {
                         button()
@@ -227,45 +223,42 @@ fn StripOfPictures() -> impl IntoElement {
     let row = element_ref();
     let next = stored(None::<PathBuf>);
     let moved = stored(None::<Instant>);
-    let move_on = {
-        let row = row.clone();
-        move || {
-            let newest = || {
-                store.snapshot(|s| {
-                    let new = |p: &&PathBuf| !shown.with(|shown| shown.contains(p));
-                    s.recent.iter().rev().find(new).cloned()
-                })
-            };
-            let Some(path) = next.get().or_else(newest) else {
-                return;
-            };
-            next.replace(Some(path.clone()));
-            match store.preview_of(&path, PREVIEW) {
-                Preview::Pending => return,
-                // Another one will do.
-                Preview::Failed => {
-                    next.replace(None);
-                    return;
-                }
-                Preview::Ready(_) => {}
-            }
-            if moved.get().is_some_and(|at| at.elapsed() < STAY) {
+    let move_on = move || {
+        let newest = || {
+            store.snapshot(|s| {
+                let new = |p: &&PathBuf| !shown.with(|shown| shown.contains(p));
+                s.recent.iter().rev().find(new).cloned()
+            })
+        };
+        let Some(path) = next.get().or_else(newest) else {
+            return;
+        };
+        next.replace(Some(path.clone()));
+        match store.preview_of(&path, PREVIEW) {
+            Preview::Pending => return,
+            // Another one will do.
+            Preview::Failed => {
+                next.replace(None);
                 return;
             }
-            moved.replace(Some(Instant::now()));
-            next.replace(None);
-            if !reduce_motion() {
-                row.animate_layout(LayoutTransition::new(LayoutCurve::EaseInEaseOut, BASE));
-            }
-            shown.update(|shown| {
-                shown.push(path);
-                if shown.len() > PICTURES {
-                    shown.remove(0);
-                }
-            });
+            Preview::Ready(_) => {}
         }
+        if moved.get().is_some_and(|at| at.elapsed() < STAY) {
+            return;
+        }
+        moved.replace(Some(Instant::now()));
+        next.replace(None);
+        if !reduce_motion() {
+            row.animate_layout(LayoutTransition::new(LayoutCurve::EaseInEaseOut, BASE));
+        }
+        shown.update(|shown| {
+            shown.push(path);
+            if shown.len() > PICTURES {
+                shown.remove(0);
+            }
+        });
     };
-    set_interval(Duration::from_millis(200), move || untracked(&move_on));
+    set_interval(Duration::from_millis(200), move || untracked(move_on));
     let place = || view().aspect_ratio(1.5);
     view()
         .element_ref(&row)
@@ -483,8 +476,21 @@ impl LeftOut {
     }
 
     fn rows(&self) -> usize {
-        let reasons = [&self.unreadable, &self.cloud].map(|f| usize::from(!f.is_empty()));
-        self.unreadable.len() + self.cloud.len() + reasons.iter().sum::<usize>()
+        self.files() + self.reasons()
+    }
+
+    fn files(&self) -> usize {
+        self.unreadable.len() + self.cloud.len()
+    }
+
+    fn reasons(&self) -> usize {
+        usize::from(!self.unreadable.is_empty()) + usize::from(!self.cloud.is_empty())
+    }
+
+    /// How tall the list is: all of it, up to about a dozen files.
+    fn height(&self) -> f32 {
+        let all = self.files() as f32 * 26.0 + self.reasons() as f32 * 76.0;
+        (all * untracked(font_scale)).min(380.0)
     }
 }
 
@@ -541,10 +547,8 @@ fn left_out_dialog(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoE
         "Skipped files",
         move || skipped.set(None),
         move || {
-            let rows = skipped.with_untracked(|s| s.as_ref().map_or(0, LeftOut::rows));
+            let height = skipped.with_untracked(|s| s.as_ref().map_or(0.0, LeftOut::height));
             let folder = untracked(|| store.folder_label());
-            // As tall as its rows, up to about a dozen.
-            let height = (rows as f32 * 26.0 + 110.0).min(380.0);
             [
                 text(format!("In {folder}. Dupe never moves a skipped file."))
                     .text_color(muted)
@@ -676,7 +680,7 @@ fn found_nothing(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoEle
     let (title, lines) = says;
     announce_for_accessibility(title);
     column()
-        .gap(px(24.0))
+        .gap(px(30.0))
         .child(
             view()
                 .gap(px(12.0))
@@ -697,6 +701,27 @@ fn found_nothing(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoEle
         .when(left_out > 0, |c| {
             c.child(left_out_row(store, move || left_out, skipped).border_b_1())
         })
+        .child(
+            drop_box()
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(text("Look in another folder").type_large())
+                        .child(
+                            text("Choose one, or drop it anywhere in this window")
+                                .text_color(muted),
+                        ),
+                )
+                .child(
+                    button()
+                        .label("Choose another folder…")
+                        .shortcut("mod+o")
+                        .variant(ButtonVariant::Primary)
+                        .size(ButtonSize::Large)
+                        .on_press(move || store.browse()),
+                ),
+        )
 }
 
 #[cfg(test)]

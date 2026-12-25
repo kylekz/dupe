@@ -90,6 +90,7 @@ pub fn Trash() -> impl IntoElement {
                     button()
                         .label(move || match left.get().0 {
                             0 => "Restore all".to_owned(),
+                            1 => "Restore 1 file".to_owned(),
                             n => format!("Restore all {}", format::count(n)),
                         })
                         .variant(ButtonVariant::Primary)
@@ -487,7 +488,7 @@ fn file(
                             move || {
                                 view()
                                     .flex_row()
-                                    .items_center()
+                                    .items_start()
                                     .gap(px(6.0))
                                     .child(icon(IconName::Warning, 14.0))
                                     .child(

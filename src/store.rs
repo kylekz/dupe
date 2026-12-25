@@ -1079,17 +1079,10 @@ impl Store {
             let result = blocking(move || {
                 let mut returned = Vec::new();
                 for (id, files) in &asked {
-                    let report = engine.restore(id, files).unwrap_or_else(|error| {
-                        let failed = |f: &PathBuf| (f.clone(), Trouble::Other(error.to_string()));
-                        Report {
-                            failed: files.iter().map(failed).collect(),
-                            ..Report::default()
-                        }
-                    });
+                    let report = restore_in_steps(&*engine, id, files, &counted);
                     if let Some(batch) = recorded.iter().find(|b| b.id == *id) {
                         returned.push(Returned::restored(batch, report));
                     }
-                    counted.fetch_add(files.len(), Ordering::Relaxed);
                 }
                 engine.disk_changed();
                 (returned, engine.batches())
@@ -1283,6 +1276,41 @@ impl Counter {
     fn stop(self) {
         self.watch.cancel();
     }
+}
+
+/// Restores `files` of one clean-up and counts them. The engine tells how far
+/// it is only by returning, and goes over its whole record each time: so few
+/// files at once while they are slow, and more and more while they are quick.
+fn restore_in_steps(
+    engine: &dyn Engine,
+    batch: &str,
+    mut files: &[PathBuf],
+    counted: &AtomicUsize,
+) -> Report {
+    let mut report = Report::default();
+    let mut step = 4;
+    while !files.is_empty() {
+        let (now, later) = files.split_at(step.min(files.len()));
+        let started = std::time::Instant::now();
+        match engine.restore(batch, now) {
+            Ok(part) => {
+                report.done.extend(part.done);
+                report.failed.extend(part.failed);
+                report.elsewhere.extend(part.elsewhere);
+            }
+            Err(error) => {
+                let why = Trouble::Other(error.to_string());
+                let failed = now.iter().map(|file| (file.clone(), why.clone()));
+                report.failed.extend(failed);
+            }
+        }
+        counted.fetch_add(now.len(), Ordering::Relaxed);
+        files = later;
+        if started.elapsed() < Duration::from_millis(500) {
+            step *= 4;
+        }
+    }
+    report
 }
 
 fn in_trash(batch: &Batch) -> Vec<PathBuf> {

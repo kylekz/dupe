@@ -11,7 +11,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     format,
-    store::{Returned, Shared, Stayed},
+    store::{Returned, Shared, Stayed, place_label},
 };
 
 /// A row of the page. The numbers are places in [`Listing`]'s data.
@@ -195,10 +195,19 @@ impl Listing {
         self.sections.get(section).map_or(0, |s| s.when_ms)
     }
 
-    /// `from ~/Pictures`.
+    /// `from ~/Pictures`, and with several clean-ups where to: `from
+    /// ~/Pictures to !trash next to each file`.
     pub fn from(&self, section: usize) -> String {
-        let section = self.sections.get(section);
-        section.map_or(String::new(), |s| format!("from {}", format::path(&s.root)))
+        let Some(root) = self.sections.get(section).map(|s| &s.root) else {
+            return String::new();
+        };
+        let from = format!("from {}", format::path(root));
+        match self.batch(section) {
+            Some(batch) if self.has_many() => {
+                format!("{from} to {}", place_label(&batch.root, &batch.place))
+            }
+            _ => from,
+        }
     }
 
     pub fn message(&self, section: usize) -> String {
@@ -223,9 +232,9 @@ impl Listing {
         })
     }
 
-    /// There is more than one clean-up here, so each has buttons of its own.
+    /// Files of more than one clean-up are here, so each has buttons of its own.
     pub fn has_many(&self) -> bool {
-        self.sections.len() > 1
+        self.sections.iter().filter(|s| s.batch.is_some()).count() > 1
     }
 }
 
@@ -390,6 +399,8 @@ mod tests {
             ]
         );
         assert!(list.has_many());
+        let trash = format::path(&Path::new("/p").join("!trash"));
+        assert_eq!(list.from(1), format!("from /p to {trash}"));
         let keys: HashSet<_> = (0..list.rows.len()).map(|at| list.key(at)).collect();
         assert_eq!(keys.len(), list.rows.len());
     }
@@ -478,5 +489,6 @@ mod tests {
         assert_eq!(list.rows[1], Row::AllBack { section: 0 });
         assert_eq!(list.rows[2], Row::Heading { section: 1 });
         assert_eq!(list.when_ms(0), 20);
+        assert_eq!(list.from(0), "from /p");
     }
 }

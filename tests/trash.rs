@@ -31,9 +31,13 @@ fn start() -> Headless {
 #[test]
 fn every_file_says_where_it_was_and_what_stayed() {
     let app = start();
+    // `~/Pictures`, or `C:\Users\Ada\Pictures`.
+    let pictures = std::env::home_dir().unwrap().join("Pictures");
+    let trash = dupe::format::path(&pictures.join("!trash"));
+    let from = format!("from {}", dupe::format::path(&pictures));
     for text in [
-        "~/Pictures/!trash",
-        "from ~/Pictures",
+        &*trash,
+        &from,
         "157 MB",
         "These still take up space until you empty the folder.",
         "IMG_4410 - Copy.jpg",

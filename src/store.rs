@@ -226,8 +226,11 @@ pub fn store() -> Store {
 
 /// The folder a first start proposes.
 fn pictures() -> PathBuf {
+    let home = dirs::home_dir();
+    let in_home = home.as_ref().map(|home| home.join("Pictures"));
     dirs::picture_dir()
-        .or_else(dirs::home_dir)
+        .or_else(|| in_home.filter(|dir| dir.is_dir()))
+        .or(home)
         .unwrap_or_else(|| PathBuf::from(std::path::MAIN_SEPARATOR_STR))
 }
 

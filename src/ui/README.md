@@ -64,6 +64,7 @@ The review stays mounted while the comparison or the trash folder shows, so it k
 - **`thumb()` clips itself**, so the ring and the badges must be its siblings.
 - **Overlays are windows of their own**: a popover may reach past the window's edge, and its content is made at each opening.
 - **Escape and Alt+Left** come through `on_back_press` once nothing is open over the page. Do not bind Escape yourself: a bound key beats an open popover.
+- **Sizes in the store are bytes**; `format::bytes` counts in 1024, as Explorer does.
 - **Long lists**: `each` makes every row. Thousands of groups need `list(count, row)`, whose rows are reused: read the item inside bindings, and keep nothing about it in the row.
 
 ## Photographs
@@ -73,4 +74,4 @@ DUPE_DEMO=review xvfb-run -a -s "-screen 0 1600x1100x24" bash -c \
   'target/debug/dupe & sleep 4; import -window root shot.png; kill %1'
 ```
 
-`xdotool` clicks, types and resizes in it (`xdotool search --name "^Dupe$" windowsize 960 640`: the smallest window). `cargo test --test app` goes through the app headless.
+`xdotool` clicks, types and resizes in it (`xdotool search --name "^Dupe$" windowsize 960 640`: the smallest window). `cargo test --test app` goes through the app headless, as a Windows desktop. nsh's headless default is a phone 390 points wide: set the environment and the viewport as `start()` there does, wait for the first text before pressing, and look for a radio by its label's text, since its name includes its note.

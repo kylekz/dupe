@@ -86,7 +86,14 @@ pub fn path(path: &Path) -> String {
         && let Some(home) = std::env::home_dir().filter(|h| h.parent().is_some())
         && let Ok(rest) = path.strip_prefix(&home)
     {
-        return Path::new("~").join(rest).to_string_lossy().into_owned();
+        let short = Path::new("~").join(rest);
+        // Joining nothing would leave `~/`.
+        let short = if rest.as_os_str().is_empty() {
+            Path::new("~")
+        } else {
+            &short
+        };
+        return short.to_string_lossy().into_owned();
     }
     let full = path.to_string_lossy();
     // The long-path form Windows' own calls answer with.
@@ -148,6 +155,15 @@ mod tests {
         assert_eq!(date(1_723_852_800_000), "17 Aug 2024");
         assert_eq!(date(-86_400_000), "31 Dec 1969");
         assert_eq!(date(951_782_400_000), "29 Feb 2000");
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn the_home_folder_is_a_tilde() {
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(path(&home), "~");
+        assert_eq!(path(&home.join("Pictures/2024")), "~/Pictures/2024");
+        assert_eq!(path(Path::new("/mnt/photos")), "/mnt/photos");
     }
 
     #[test]

@@ -79,7 +79,10 @@ pub fn Trash() -> impl IntoElement {
                         }
                     })
                     .semibold(),
-                    "These still take up space until you empty the folder.",
+                    move || match left.get().0 {
+                        0 => "Files you move show up here.",
+                        _ => "These still take up space until you empty the folder.",
+                    },
                 ))
                 .child(
                     button()

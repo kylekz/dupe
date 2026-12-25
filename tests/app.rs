@@ -2,7 +2,11 @@
 
 use std::{sync::Once, time::Duration};
 
-use nsh_core::{element::Root, prelude::*};
+use nsh_core::{
+    element::Root,
+    platform::{Idiom, Os},
+    prelude::*,
+};
 use nsh_engine::EngineConfig;
 use nsh_testing::Headless;
 
@@ -12,7 +16,10 @@ fn start() -> Headless {
     DEMO.call_once(|| unsafe { std::env::set_var("DUPE_DEMO", "start") });
     let tokens = nsh_base::tokens_of(Some(dupe::THEME)).expect("theme.json parses");
     let root = Root::of::<dupe::App>().tokens(tokens);
-    let mut app = Headless::start(EngineConfig::new(root)).expect("the app starts");
+    let mut config = EngineConfig::new(root);
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(config).expect("the app starts");
     app.set_viewport(size(px(960.0), px(640.0))).unwrap();
     app.wait_for("role:button[Scan ~/Pictures]").unwrap();
     app
@@ -102,13 +109,13 @@ fn shortcuts_do_what_the_buttons_do() {
 #[test]
 fn a_dropped_folder_starts_a_new_scan_and_the_old_review_is_a_step_back() {
     let mut app = review();
-    let folder = std::env::temp_dir();
-    let name = folder.file_name().unwrap().to_string_lossy().into_owned();
-    let uri = nsh_core::platform::file_url(&folder.to_string_lossy());
+    // `/tmp` as `file:///tmp`, `C:\Temp` as `file:///C:/Temp`.
+    let folder = std::env::temp_dir().to_string_lossy().replace('\\', "/");
+    let uri = format!("file:///{}", folder.trim_start_matches('/'));
     app.drop_files("157 MB", vec![uri]).unwrap();
     app.wait_for("Scanning only reads. You choose what moves afterwards.")
         .unwrap();
-    assert!(!app.shows("Scan ~/Pictures"), "{name} is the folder now");
+    assert!(!app.shows("Scan ~/Pictures"));
     app.press("All groups").unwrap();
     app.wait_for("in 10 duplicates, going to ~/Pictures/!trash")
         .unwrap();

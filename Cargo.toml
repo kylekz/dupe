@@ -27,3 +27,7 @@ nsh-platform-windows = { version = "0.11.0", default-features = false, features 
 [dev-dependencies]
 nsh-engine = "0.11.0"
 nsh-testing = "0.11.0"
+
+# Decoding pictures without optimising takes minutes in the tests.
+[profile.dev.package."*"]
+opt-level = 2

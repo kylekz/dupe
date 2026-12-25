@@ -134,24 +134,96 @@ pub fn decide(
     if group.level == MatchLevel::Similar {
         return Outcome::Undecided;
     }
+    ask(report, group, rules, |_, _| {})
+}
+
+/// Asks the rules in order; `heard` gets each one with what it did.
+fn ask(
+    report: &ScanReport,
+    group: &Group,
+    rules: &RuleSet,
+    mut heard: impl FnMut(Rule, Turn),
+) -> Outcome {
     let mut left = group.files.clone();
+    let mut decided = None;
     let mut sized = false;
     for &rule in &rules.order {
+        if decided.is_some() {
+            heard(rule, Turn::NotNeeded);
+            continue;
+        }
         let not_compared =
             sized && group.level != MatchLevel::Identical && !one_format(report, &left);
         if not_compared && matches!(rule, Rule::CleanName | Rule::Older) {
+            heard(rule, Turn::PassedOver);
             continue;
         }
         sized |= rule == Rule::Size;
+        let before = left.len();
         left = best(report, group, rules, rule, &left);
+        heard(
+            rule,
+            match left.len() {
+                1 => Turn::Decided,
+                now if now < before => Turn::Narrowed,
+                _ => Turn::Tie,
+            },
+        );
         if left.len() == 1 {
-            return Outcome::Keep {
-                files: left,
-                by: DecidedBy::Rule(rule),
-            };
+            decided = Some(rule);
         }
     }
-    Outcome::Undecided
+    match decided {
+        Some(rule) => Outcome::Keep {
+            files: left,
+            by: DecidedBy::Rule(rule),
+        },
+        None => Outcome::Undecided,
+    }
+}
+
+/// What a rule did in a group when its turn came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    /// It has nothing against any copy still in the running.
+    Tie,
+    /// Some copies lost to it, and more than one is left.
+    Narrowed,
+    /// It left one copy.
+    Decided,
+    /// The copies left are of formats that could not be compared: see [`Rule::Size`].
+    PassedOver,
+    /// A rule before it had decided, or no rule may decide this group.
+    NotNeeded,
+}
+
+/// One rule of the order, for showing how a group was decided.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub rule: Rule,
+    pub turn: Turn,
+    /// The copies it has nothing against in the whole group, whether or not they were
+    /// still in the running. All of them when it cannot tell them apart.
+    pub best: Vec<FileId>,
+}
+
+/// What each rule in use makes of `group`, in order: what [`decide`] does without a pick.
+pub fn steps(report: &ScanReport, group: &Group, rules: &RuleSet) -> Vec<Step> {
+    if group.files.iter().any(|&file| file >= report.files.len()) {
+        return Vec::new();
+    }
+    let mut steps = Vec::new();
+    ask(report, group, rules, |rule, turn| {
+        steps.push(Step {
+            rule,
+            turn: match group.level {
+                MatchLevel::Similar => Turn::NotNeeded,
+                _ => turn,
+            },
+            best: best(report, group, rules, rule, &group.files),
+        });
+    });
+    steps
 }
 
 /// The copies of `left` that `rule` has nothing against: never none of them.
@@ -495,6 +567,64 @@ mod tests {
                 kept(17, Rule::CleanName),
             ]
         );
+    }
+
+    #[test]
+    fn steps_tell_how_a_group_was_decided() {
+        let report = design();
+        let order = [
+            Rule::Resolution,
+            Rule::Format,
+            Rule::Size,
+            Rule::Metadata,
+            Rule::CleanName,
+        ];
+        let of = |group: usize, rules: &RuleSet| -> Vec<(Turn, Vec<FileId>)> {
+            let steps = steps(&report, &report.groups[group], rules);
+            assert!(steps.iter().map(|step| step.rule).eq(rules.order.clone()));
+            steps.into_iter().map(|s| (s.turn, s.best)).collect()
+        };
+        // A HEIC, its small JPEG and a copy of that.
+        assert_eq!(
+            of(0, &rules(&order)),
+            [
+                (Turn::Decided, vec![0]),
+                (Turn::NotNeeded, vec![0]),
+                (Turn::NotNeeded, vec![0, 1, 2]),
+                (Turn::NotNeeded, vec![0]),
+                (Turn::NotNeeded, vec![1]),
+            ]
+        );
+        // Two files with nothing between them.
+        for (turn, best) in of(1, &rules(&order)) {
+            assert_eq!((turn, best), (Turn::Tie, vec![3, 4]));
+        }
+        // A PNG and its WebP: with no word on the format, the size says nothing
+        // and the name must not.
+        assert_eq!(
+            of(5, &rules(&[Rule::Size, Rule::CleanName])),
+            [(Turn::Tie, vec![13, 14]), (Turn::PassedOver, vec![13, 14])]
+        );
+        let mut similar = report.clone();
+        similar.groups[0].level = MatchLevel::Similar;
+        let steps = steps(&similar, &similar.groups[0], &rules(&order));
+        assert!(steps.iter().all(|step| step.turn == Turn::NotNeeded));
+        assert_eq!(steps[0].best, [0]);
+    }
+
+    #[test]
+    fn a_rule_can_narrow_without_deciding() {
+        let report = report(vec![(
+            MatchLevel::Resaved,
+            vec![
+                photo("a.jpg"),
+                photo("b.jpg"),
+                file("c.jpg", (40, 30), 1, 20240817, true),
+            ],
+        )]);
+        let steps = steps(&report, &report.groups[0], &rules(&[Rule::Resolution]));
+        assert_eq!(steps[0].turn, Turn::Narrowed);
+        assert_eq!(steps[0].best, [0, 1]);
     }
 
     #[test]

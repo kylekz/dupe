@@ -103,7 +103,8 @@ fn a_bad_trash_place_is_explained_and_blocks_the_scan() {
     app.type_text("label:Folder name", "to go?").unwrap();
     app.wait_for("A folder name can’t hold ?").unwrap();
     // The settings keep what could still be a name.
-    assert!(app.shows("~/Pictures/to go") || app.shows(r"~\Pictures\to go"));
+    let home = std::env::home_dir().unwrap();
+    assert!(app.shows(&dupe::format::path(&home.join("Pictures").join("to go"))));
     app.clear("label:Folder name").unwrap();
     app.type_text("label:Folder name", "doubles").unwrap();
     wait_until_ready(&mut app);

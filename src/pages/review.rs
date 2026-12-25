@@ -1,19 +1,31 @@
+mod folders;
+mod rules;
+mod sheet;
+mod strips;
+
 use nsh_core::prelude::*;
 
+use self::{rules::rules_panel, strips::strips};
 use super::{place::place_popover, spacer, trash_button};
 use crate::{
     format,
-    store::{Page, Store, place_label, store},
+    store::{Filter, Page, Store, place_label, store},
     ui::*,
 };
 
-/// The width of the rules' panel.
+/// The width of the rules' panel at the usual text size.
 const RULES_WIDTH: f32 = 328.0;
 
 /// The groups found, the keep rules, and the move.
 #[component]
 pub fn Review() -> impl IntoElement {
     let store = store();
+    // Wider for larger text, while the strips keep most of the window.
+    let panel_width = computed(|| {
+        (RULES_WIDTH * font_scale())
+            .min(window().width.0 * 0.36)
+            .clamp(RULES_WIDTH, 460.0)
+    });
     page(
         header_bar()
             .child(wordmark())
@@ -30,6 +42,7 @@ pub fn Review() -> impl IntoElement {
                             .flex_shrink(1.0)
                             .truncate(),
                     )
+                    // Gives way before the folder does.
                     .child(
                         text(move || {
                             let found = store.report(|r| (r.groups.len(), r.scanned));
@@ -40,7 +53,9 @@ pub fn Review() -> impl IntoElement {
                                 format::plural(files, "file")
                             )
                         })
-                        .flex_none()
+                        .flex_shrink(1000.0)
+                        .min_w(px(0.0))
+                        .truncate()
                         .text_color(muted),
                     ),
             )
@@ -61,19 +76,12 @@ pub fn Review() -> impl IntoElement {
         view()
             .flex_1()
             .flex_row()
-            .child(
-                view()
-                    .w(px(RULES_WIDTH))
-                    .flex_none()
-                    .bg(panel)
-                    .border_r_1()
-                    .border_color(line),
-            )
+            .child(rules_panel(store, panel_width))
             .child(
                 view()
                     .flex_1()
                     .min_w(px(0.0))
-                    .child(view().flex_1())
+                    .child(strips(store, panel_width))
                     .child(footer(store)),
             ),
         None,
@@ -89,6 +97,10 @@ fn footer(store: Store) -> impl IntoElement {
         store
             .moved()
             .filter(|_| !ready() && store.moving().is_none())
+    };
+    let left_behind = move || {
+        let moved = store.moved().filter(|_| store.moving().is_none());
+        moved.map_or(0, |m| m.stayed.len())
     };
     let figure = move || {
         let size = match after() {
@@ -115,6 +127,24 @@ fn footer(store: Store) -> impl IntoElement {
     };
     let note = move || -> SharedString {
         let (open, moved) = (store.plan(|p| p.plan.undecided), after().is_some());
+        let left = left_behind();
+        if left > 0 {
+            let done = store.moved().map_or(0, |m| m.files);
+            let stayed = if left == 1 {
+                "1 stayed where it is. Its frame says why.".to_owned()
+            } else {
+                format!("{left} stayed where they are. Their frames say why.")
+            };
+            return format!("{} moved, {stayed}", format::plural(done, "file")).into();
+        }
+        let unnamed = after().map_or(0, |m| m.unnamed.len());
+        if unnamed > 0 {
+            return format!(
+                "Nothing was deleted. {} could not be renamed.",
+                format::plural(unnamed, "kept file")
+            )
+            .into();
+        }
         match open {
             0 if moved => "Nothing was deleted.".into(),
             0 => "Nothing is deleted. You can put any file back.".into(),
@@ -128,33 +158,51 @@ fn footer(store: Store) -> impl IntoElement {
             .into(),
         }
     };
+    let undo = move || {
+        button()
+            .label("Undo")
+            .shortcut("mod+z")
+            .size(ButtonSize::Large)
+            .busy(move || store.restoring().is_some())
+            .on_press(move || store.undo())
+    };
     footer_bar()
         .child(footer_total(
             figure,
             view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
-                .gap(px(10.0))
+                .gap_x(px(10.0))
+                .gap_y(px(2.0))
                 .child(text(what).semibold().flex_shrink(1.0))
                 .child(when(ready, place_popover)),
             note,
         ))
         .child(when(
+            move || left_behind() > 0 && store.filter() != Filter::NotMoved,
+            move || {
+                button()
+                    .label(move || format!("Show {} not moved", format::count(left_behind())))
+                    .size(ButtonSize::Large)
+                    .on_press(move || store.set_filter(Filter::NotMoved))
+            },
+        ))
+        .child(when(
+            move || {
+                after().is_some()
+                    || (left_behind() > 0 && store.moved().is_some_and(|m| m.files > 0))
+            },
+            undo,
+        ))
+        .child(when(
             move || after().is_some(),
             move || {
-                [
-                    button()
-                        .label("Undo")
-                        .shortcut("mod+z")
-                        .size(ButtonSize::Large)
-                        .busy(move || store.restoring().is_some())
-                        .on_press(move || store.undo()),
-                    button()
-                        .label("Open trash folder")
-                        .variant(ButtonVariant::Primary)
-                        .size(ButtonSize::Large)
-                        .on_press(move || store.go(Page::Trash)),
-                ]
+                button()
+                    .label("Open trash folder")
+                    .variant(ButtonVariant::Primary)
+                    .size(ButtonSize::Large)
+                    .on_press(move || store.go(Page::Trash))
             },
         ))
         .child(when(

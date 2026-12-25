@@ -74,6 +74,8 @@ pub fn footer_bar() -> View {
         .flex_wrap()
         .flex_none()
         .items_center()
+        // Buttons on a line of their own stay at the right.
+        .justify_end()
         .gap_x(px(20.0))
         .gap_y(px(10.0))
         .px(px(24.0))
@@ -97,7 +99,7 @@ pub fn footer_total(
         .gap(px(20.0))
         .flex_grow(1.0)
         .flex_shrink(1.0)
-        .basis(px(280.0))
+        .basis(move || px(280.0 * font_scale().max(1.0)))
         .min_w(px(0.0))
         .child(text(figure).type_total().flex_none())
         .child(

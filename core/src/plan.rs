@@ -51,9 +51,12 @@ impl Plan {
 
 /// Decides every group of `report`.
 ///
-/// A rename is planned only when the plain name is free: no file has it (names
-/// compare without case, as Windows does), or the file that has it is itself in
-/// `moves`; and no other planned rename wants it: when two do, neither gets it.
+/// A rename is planned only in a group with a file in `moves`, and only when the plain
+/// name is free: no file has it (names compare without case, as Windows does), or the
+/// file that has it is in the same group and itself in `moves`; and no other planned
+/// rename wants it: when two do, neither gets it. The name of a file that goes for
+/// another group's sake belongs to another picture.
+///
 /// `exists` tells whether a path exists on disk, so tests need no files. It is
 /// asked some thirty times for each name to tidy, and never when `tidy_names` is off.
 ///
@@ -109,7 +112,10 @@ pub fn build_plan(
         Vec::new()
     };
     Plan {
-        bytes: moves.iter().map(|m| report.files[m.file].size).sum(),
+        bytes: moves
+            .iter()
+            .map(|m| report.files[m.file].size)
+            .fold(0, u64::saturating_add),
         undecided: outcomes
             .iter()
             .filter(|outcome| **outcome == Outcome::Undecided)
@@ -127,17 +133,20 @@ fn plan_renames(
     exists: &dyn Fn(&Path) -> bool,
 ) -> Vec<PlannedRename> {
     let mut seen = HashSet::new();
-    let mut wanted: Vec<(PlannedRename, PathBuf)> = Vec::new();
+    let mut wanted: Vec<(PlannedRename, PathBuf, &Group)> = Vec::new();
     for (group, outcome) in report.groups.iter().zip(outcomes) {
         let Outcome::Keep { files, .. } = outcome else {
             continue;
         };
+        if !group.files.iter().any(|file| moving.contains(file)) {
+            continue;
+        }
         for &file in files {
             if seen.insert(file)
                 && let Some(new_name) = tidy_name(report, group, file, exists)
             {
                 let target = report.files[file].path.with_file_name(&new_name);
-                wanted.push((PlannedRename { file, new_name }, target));
+                wanted.push((PlannedRename { file, new_name }, target, group));
             }
         }
     }
@@ -149,18 +158,20 @@ fn plan_renames(
     for (id, file) in report.files.iter().enumerate() {
         holders.entry(key(&file.path)).or_default().push(id);
     }
-    wanted.retain(|(_, target)| match holders.get(&key(target)) {
-        Some(files) => files.iter().all(|file| moving.contains(file)),
+    wanted.retain(|(_, target, group)| match holders.get(&key(target)) {
+        Some(files) => files
+            .iter()
+            .all(|file| moving.contains(file) && group.files.contains(file)),
         None => !exists(target),
     });
     let mut wishes: HashMap<String, usize> = HashMap::new();
-    for (_, target) in &wanted {
+    for (_, target, _) in &wanted {
         *wishes.entry(key(target)).or_default() += 1;
     }
     wanted
         .into_iter()
-        .filter(|(_, target)| wishes[&key(target)] == 1)
-        .map(|(rename, _)| rename)
+        .filter(|(_, target, _)| wishes[&key(target)] == 1)
+        .map(|(rename, ..)| rename)
         .collect()
 }
 
@@ -326,7 +337,7 @@ mod tests {
     #[test]
     fn a_pick_settles_the_open_group_and_can_keep_several() {
         let report = design();
-        let picks = Picks::from([(1, vec![4]), (0, vec![0, 1, 2]), (2, vec![6, 7])]);
+        let picks = Picks::from([(1, vec![4]), (0, vec![0, 1]), (2, vec![6, 7])]);
         let plan = build_plan(&report, &RuleSet::default(), &picks, NOTHING_ELSE);
         assert_eq!(plan.undecided, 0);
         assert!(plan.moves.contains(&PlannedMove { file: 3, kept: 4 }));
@@ -334,9 +345,8 @@ mod tests {
         assert!(
             plan.moves
                 .iter()
-                .all(|m| ![0, 1, 2, 4, 6, 7].contains(&m.file))
+                .all(|m| ![0, 1, 4, 6, 7].contains(&m.file))
         );
-        // `IMG_4410 - Copy.jpg` stays beside `IMG_4410.jpg`, which has the plain name.
         renames(
             &plan,
             &[
@@ -364,12 +374,41 @@ mod tests {
     fn a_plain_name_is_free_when_its_file_is_moved() {
         let plan = picked(&[(&["a (1).jpg", "A.JPG"], &[0])], &["a (1).jpg", "A.JPG"]);
         renames(&plan, &[(0, "a.jpg")]);
-        // Moved for another group's sake.
-        let plan = picked(
-            &[(&["a (1).jpg", "x.jpg"], &[0]), (&["a.jpg", "b.jpg"], &[3])],
-            &["a.jpg"],
-        );
-        renames(&plan, &[(0, "a.jpg")]);
+    }
+
+    /// Two pages of one scan. The first is kept in another folder, and page 2 must not
+    /// take its name.
+    #[test]
+    fn a_plain_name_of_another_picture_is_not_free() {
+        let groups: [(&[&str], &[FileId]); 2] = [
+            (&["Scans/Scan.jpg", "Sent/page 1.jpg"], &[1]),
+            (&["Scans/Scan (2).jpg", "Sent/page 2.jpg"], &[2]),
+        ];
+        let plan = picked(&groups, &["Scans/Scan.jpg", "Scans/Scan (2).jpg"]);
+        assert_eq!(plan.moves.len(), 2);
+        renames(&plan, &[]);
+    }
+
+    #[test]
+    fn nothing_is_renamed_in_a_group_that_stays_whole() {
+        let plan = picked(&[(&["x/a (1).jpg", "a.jpg"], &[0, 1])], &[]);
+        assert_eq!((plan.moves.len(), plan.undecided), (0, 0));
+        renames(&plan, &[]);
+    }
+
+    #[test]
+    fn a_group_with_a_file_that_is_not_there_is_left_alone() {
+        let mut report = design();
+        report.groups[2].files.push(usize::MAX);
+        report.groups[7].files.push(report.files.len());
+        for picks in [
+            Picks::new(),
+            Picks::from([(2, vec![5]), (7, vec![usize::MAX])]),
+        ] {
+            let plan = build_plan(&report, &RuleSet::default(), &picks, NOTHING_ELSE);
+            assert_eq!(plan.undecided, 3);
+            assert_eq!(plan.moves.len(), 7);
+        }
     }
 
     #[test]
@@ -384,7 +423,7 @@ mod tests {
         );
         renames(&plan, &[]);
         // In another folder it is no trouble.
-        let plan = picked(&[(&["x/a (1).jpg", "a.jpg"], &[0, 1])], &["a.jpg"]);
+        let plan = picked(&[(&["x/a (1).jpg", "a.jpg", "b.jpg"], &[0, 1])], &["a.jpg"]);
         renames(&plan, &[(0, "a.jpg")]);
     }
 
@@ -760,6 +799,12 @@ mod tests {
                 let target = path.with_file_name(&rename.new_name);
                 prop_assert_eq!(target.parent(), path.parent());
                 prop_assert_eq!(target.extension(), path.extension());
+                let group = case.report.groups.iter().find(|group| group.files.contains(&rename.file));
+                let group = &group.expect("a renamed file is in a group").files;
+                prop_assert!(plan.moves.iter().any(|m| group.contains(&m.file)));
+                let taken = case.report.files.iter().enumerate()
+                    .any(|(id, file)| !group.contains(&id) && key(&file.path) == key(&target));
+                prop_assert!(!taken, "{} is another picture's", target.display());
                 prop_assert!(disk.remove(&key(path)), "a file that is moved is not renamed");
                 prop_assert!(disk.insert(key(&target)), "{} is taken", target.display());
                 prop_assert!(key(Path::new(&target.file_stem().unwrap_or_default())) != "con");

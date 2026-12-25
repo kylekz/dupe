@@ -14,6 +14,7 @@ nsh-core = "0.11.0"
 nsh-base = "0.11.0"
 env_logger = "0.11"
 log = "0.4"
+dirs = "6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { version = "0.11.0", default-features = false, features = ["svg", "net"] }

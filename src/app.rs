@@ -1,0 +1,204 @@
+//! The app's one window: its title bar options, its pages, its shortcuts and
+//! what may be dropped on it.
+
+use nsh_core::{
+    desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes, WindowProgress},
+    element::desktop::window as app_window,
+    prelude::*,
+};
+
+use crate::{
+    pages,
+    store::{CoreEngine, Page, Store, store},
+    ui::*,
+};
+
+/// The application's root component.
+#[component]
+pub fn App() -> impl IntoElement {
+    let store = make_store();
+    provide_context(store);
+    app_window()
+        .id("main")
+        .title("Dupe")
+        .default_size(size(px(1440.0), px(1000.0)))
+        .restore_bounds(true)
+        .attributes(move || attributes(store))
+        .on_close_press(move |_| {
+            if !untracked(|| store.may_close()) {
+                store.close_when_done();
+            }
+        })
+        .content(shell)
+}
+
+#[cfg(debug_assertions)]
+fn make_store() -> Store {
+    match crate::demo::requested() {
+        Some(demo) => {
+            let store = Store::new(demo.engine());
+            demo.open(store);
+            store
+        }
+        None => core_store(),
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn make_store() -> Store {
+    core_store()
+}
+
+fn core_store() -> Store {
+    Store::new(std::sync::Arc::new(CoreEngine::new(
+        nsh_core::data_dir(),
+        nsh_core::cache_dir(),
+    )))
+}
+
+fn attributes(store: Store) -> WindowAttributes {
+    let mut bar = TitleBarOptions::default();
+    bar.style = TitleBarStyle::Hidden;
+    bar.height = Some(px(HEADER_HEIGHT));
+    let mut attributes = WindowAttributes::default();
+    attributes.title_bar = Some(bar);
+    attributes.min_size = Some(Some(size(px(960.0), px(640.0))));
+    attributes.close_on_press = Some(store.may_close());
+    attributes.progress = Some(progress(store));
+    attributes
+}
+
+/// The taskbar button fills while a scan reads or files move.
+fn progress(store: Store) -> Option<WindowProgress> {
+    let (done, total) = match store.moving().or_else(|| store.restoring()) {
+        Some(work) => (work.done, work.total),
+        None if store.is_scanning() => store.snapshot(|s| (s.done, s.total)),
+        None => return None,
+    };
+    let mut progress = WindowProgress::default();
+    // In whole percents: each change is a call to the system.
+    progress.value = (total > 0).then(|| Percentage((done * 100 / total) as f32 / 100.0));
+    Some(progress)
+}
+
+/// What the window shows: the page, with the notice and the drop hint over it.
+#[component]
+fn Shell() -> impl IntoElement {
+    let store = store();
+    store.in_this_window();
+    shortcuts(store);
+    let page = computed(move || store.page());
+    // The review stays as it was, scrolled where it was, while the user
+    // compares one group or looks in the trash folder.
+    let reviewing = move || page.get() == Page::Review;
+    let dragging = signal(false);
+    view()
+        .flex_1()
+        .relative()
+        .bg(ground)
+        .text_color(ink)
+        .type_body()
+        .on_file_drag_enter(move |_: &FileDragEvent| dragging.set(true))
+        .on_file_drag_leave(move || dragging.set(false))
+        .on_file_drop(move |e: &FileDropEvent| {
+            dragging.set(false);
+            store.dropped(&e.uris);
+        })
+        .child(when(
+            move || store.has_report(),
+            move || {
+                view()
+                    .style_with(move |s| if reviewing() { s.flex_1() } else { s.hidden() })
+                    .child(pages::review())
+            },
+        ))
+        .child(dynamic(move || match page.get() {
+            Page::Start => Some(pages::start().into_element()),
+            Page::Scanning => Some(pages::scanning().into_element()),
+            Page::Review => None,
+            Page::Compare(group) => Some(pages::compare().group(group as u32).into_element()),
+            Page::Trash => Some(pages::trash().into_element()),
+            #[cfg(debug_assertions)]
+            Page::Gallery => Some(pages::gallery().into_element()),
+            #[cfg(not(debug_assertions))]
+            Page::Gallery => None,
+        }))
+        .child(when(
+            move || store.notice().is_some(),
+            move || notice(store),
+        ))
+        .child(when(dragging, drop_hint))
+}
+
+/// The main commands' keys. Each does what its button does.
+fn shortcuts(store: Store) {
+    on_key("mod+o", move |_| store.browse());
+    on_key("mod+n", move |_| store.go(Page::Start));
+    on_key("mod+t", move |_| store.go(Page::Trash));
+    on_key("mod+enter", move |_| match untracked(|| store.page()) {
+        Page::Start => store.start_scan(),
+        Page::Review => store.move_files(),
+        _ => {}
+    });
+    on_key("mod+z", move |_| {
+        if untracked(|| store.page()) == Page::Review {
+            store.undo();
+        }
+    });
+    // Escape with nothing open over the page, Alt+Left, the mouse's back button.
+    on_back_press(move || store.go_back());
+}
+
+fn notice(store: Store) -> impl IntoElement {
+    view()
+        .absolute()
+        .top(px(HEADER_HEIGHT + 12.0))
+        .left_0()
+        .right_0()
+        .items_center()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(
+            view()
+                .style_with(overlay_surface)
+                .max_w(px(640.0))
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .py(px(8.0))
+                .pl(px(16.0))
+                .pr(px(8.0))
+                .role(AccessibilityRole::Alert)
+                .child(icon(IconName::Warning, 18.0))
+                .child(text(move || store.notice().unwrap_or_default()).flex_shrink(1.0))
+                .child(
+                    icon_button()
+                        .icon(IconName::Close)
+                        .label("Close")
+                        .quiet(true)
+                        .on_press(move || store.clear_notice()),
+                ),
+        )
+}
+
+fn drop_hint() -> impl IntoElement {
+    view()
+        .absolute()
+        .inset_0()
+        .p(px(24.0))
+        .bg(scrim)
+        .pointer_events(PointerEvents::None)
+        .child(
+            view()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(12.0))
+                .rounded(radius_card)
+                .border_2()
+                .border_dashed()
+                .border_color(muted)
+                .bg(panel)
+                .child(icon(IconName::Folder, 34.0))
+                .child(text("Drop a folder to scan it").type_heading()),
+        )
+}

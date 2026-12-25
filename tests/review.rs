@@ -291,24 +291,26 @@ fn a_backup_is_settled_by_the_folders_the_user_prefers() {
     let id = |selector: &str| app.screen().id(selector).unwrap();
     assert_eq!(
         id("label:/^Prefer / >> nth=0"),
-        id("Prefer Backup 2024, decides 40 groups")
+        id("Prefer Camera, keeps 22 here")
     );
     let above = |app: &Headless, one: &str, other: &str| {
         let top = |folder: &str| {
-            let row = format!("label:/^Prefer {folder}, decides/");
+            let row = format!("label:/^Prefer {folder}, keeps/");
             app.screen().layout(&row).unwrap().unwrap().bounds.top()
         };
         assert!(top(one) < top(other), "{one} is below {other}");
     };
+    // Not the backup, though it would settle most: that would send the originals away.
+    above(&app, "Camera", "Backup 2024");
     above(&app, "Camera", "Backup.*Camera");
-    app.press("Prefer Camera, decides 22 groups").unwrap();
+    app.press("Prefer Camera, keeps 22 here").unwrap();
     app.wait_for("19 groups that need your pick differ only by folder.")
         .unwrap();
     // The rule is in use now, as the user chose a folder for it.
     app.wait_for("Decides 22 groups").unwrap();
     assert_eq!(count(&app, "Move Preferred folder up"), 1);
-    app.press("Prefer Phone, decides 9 groups").unwrap();
-    app.press("Prefer Videos, decides 9 groups").unwrap();
+    app.press("Prefer Phone, keeps 9 here").unwrap();
+    app.press("Prefer Videos, keeps 9 here").unwrap();
     // The popover does not go away under the pointer.
     app.wait_for("1 group that needs your pick differs only by folder.")
         .unwrap();
@@ -462,6 +464,7 @@ fn a_folder_that_would_not_open_is_called_a_folder() {
 #[test]
 fn similar_shots_say_why_the_rules_do_not_decide() {
     let mut app = open("thousands", 1440.0, 1000.0);
+    app.wait_for("role:button[Needs your pick 1,177]").unwrap();
     app.press("role:button[Needs your pick 1,177]").unwrap();
     app.wait_for("text:/Rules skip similar shots$/ >> nth=0")
         .unwrap();

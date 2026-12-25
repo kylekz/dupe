@@ -169,15 +169,7 @@ pub fn FolderPicker(cx: Scope<FolderPickerEvent>) -> impl IntoElement {
                 })
                 .collect()
         });
-        // Of those that decide as many, a folder at the top comes before one deep in a
-        // backup. The rest stay in order of path.
-        others.sort_by_key(|other| {
-            let depth = other.folder.components().count();
-            (
-                Reverse(other.decides),
-                if other.decides > 0 { depth } else { 0 },
-            )
-        });
+        others.sort_by_key(Other::rank);
         Rc::new(others)
     });
     let (chosen_focus, others_focus) = (RowFocus::new(), RowFocus::new());
@@ -195,7 +187,7 @@ pub fn FolderPicker(cx: Scope<FolderPickerEvent>) -> impl IntoElement {
                         .role(AccessibilityRole::Header),
                 )
                 .child(
-                    text("A copy in the first folder wins, then one in the second. Folders inside them count too.")
+                    text("The copy in the first folder stays, then one in the second. The others go to the trash folder.")
                         .type_small()
                         .text_color(muted),
                 ),
@@ -403,13 +395,53 @@ struct Other {
 }
 
 impl Other {
-    /// `Decides 412 groups`, or `5 files` where it decides none.
+    /// `Keeps 412 here`, or `5 files` where it decides none. It says what stays, as
+    /// "decides" would not tell that the copies elsewhere are the ones to go.
     fn says(&self) -> String {
         match self.decides {
             0 => format::plural(self.files, "file"),
-            n => format!("Decides {}", format::plural(n, "group")),
+            n => format!("Keeps {} here", format::count(n)),
         }
     }
+
+    /// Those that decide most come first, and of those that decide as many the one
+    /// nearest the top. But a backup holds a copy of everything, so it would head
+    /// the list, and choosing it would send the originals away: folders that sound
+    /// spare come after the others. The ones that decide nothing stay in order of path.
+    fn rank(&self) -> (bool, bool, Reverse<usize>, usize) {
+        match self.decides {
+            0 => (true, false, Reverse(0), 0),
+            n => (
+                false,
+                sounds_spare(&self.folder),
+                Reverse(n),
+                self.folder.components().count(),
+            ),
+        }
+    }
+}
+
+/// The folder, or one it is in, has a name people give to second copies.
+fn sounds_spare(folder: &Path) -> bool {
+    const SPARE: [&str; 14] = [
+        "backup",
+        "backups",
+        "bak",
+        "old",
+        "copy",
+        "copies",
+        "archive",
+        "archives",
+        "download",
+        "downloads",
+        "temp",
+        "tmp",
+        "recovered",
+        "sicherung",
+    ];
+    let name = folder.to_string_lossy().to_lowercase();
+    name.split(|c: char| !c.is_alphanumeric())
+        .any(|word| SPARE.contains(&word))
 }
 
 fn other_row(
@@ -461,6 +493,41 @@ mod tests {
     use dupe_core::{Format, MediaFile, MediaInfo};
 
     use super::*;
+
+    #[test]
+    fn a_backup_does_not_head_the_list() {
+        let other = |folder: &str, decides| Other {
+            folder: folder.into(),
+            files: 9,
+            decides,
+        };
+        let mut others = vec![
+            other("Backup 2024", 705),
+            other("Backup 2024/old laptop/Camera", 512),
+            other("Camera", 528),
+            other("Camera/2023", 528),
+            other("Downloads", 40),
+            other("Empty of ties", 0),
+            other("Goldfish", 3),
+            other("Another", 0),
+        ];
+        others.sort_by_key(Other::rank);
+        let names: Vec<_> = others.iter().map(|o| o.folder.to_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            [
+                "Camera",
+                "Camera/2023",
+                "Goldfish",
+                "Backup 2024",
+                "Backup 2024/old laptop/Camera",
+                "Downloads",
+                "Empty of ties",
+                "Another",
+            ]
+        );
+        assert_eq!(others[0].says(), "Keeps 528 here");
+    }
 
     #[test]
     fn a_folder_counts_what_is_inside_it() {

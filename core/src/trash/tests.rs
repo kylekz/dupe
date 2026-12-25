@@ -15,6 +15,8 @@ mod crash;
 mod moves;
 mod random;
 mod rules;
+#[cfg(windows)]
+mod windows;
 
 /// What the code under test calls between its steps.
 pub(super) mod fault {
@@ -90,8 +92,13 @@ struct World {
 
 impl World {
     fn new() -> Self {
+        Self::on(&std::env::temp_dir())
+    }
+
+    /// With its scanned folder in `drive`.
+    fn on(drive: &Path) -> Self {
         Self {
-            root: tempfile::tempdir().unwrap(),
+            root: tempfile::tempdir_in(drive).unwrap(),
             journal: tempfile::tempdir().unwrap(),
         }
     }
@@ -245,11 +252,14 @@ fn other_drive() -> Option<TempDir> {
     let here = tempfile::tempdir().ok()?;
     let from = here.path().join("probe");
     fs::write(&from, "").ok()?;
-    [r"/dev/shm", r"Z:\dev\shm"].iter().find_map(|folder| {
-        let there = tempfile::tempdir_in(folder).ok()?;
-        let error = sys::rename_new(&from, &there.path().join("probe"), false).err()?;
-        (error.kind() == io::ErrorKind::CrossesDevices).then_some(there)
-    })
+    // The last is there on GitHub's Windows machines.
+    ["/dev/shm", r"Z:\dev\shm", r"D:\"]
+        .iter()
+        .find_map(|folder| {
+            let there = tempfile::tempdir_in(folder).ok()?;
+            let error = sys::rename_new(&from, &there.path().join("probe"), false).err()?;
+            (error.kind() == io::ErrorKind::CrossesDevices).then_some(there)
+        })
 }
 
 /// Makes every move a copy, as if the trash folder were on another drive.

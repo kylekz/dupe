@@ -181,14 +181,14 @@ fn shrink(rgb: &[u8], (w, h): (usize, usize), cover: (f64, f64), to: (usize, usi
             if have != first + i {
                 have = first + i;
                 let line = &rgb[have * w * 3..(have + 1) * w * 3];
-                for (px, (x, ws)) in row.chunks_exact_mut(3).zip(&across) {
+                for (px, (x, ws)) in row.as_chunks_mut::<3>().0.iter_mut().zip(&across) {
                     let mut p = [0f32; 3];
-                    for (s, &k) in line[x * 3..].chunks_exact(3).zip(ws) {
+                    for (s, &k) in line[x * 3..].as_chunks::<3>().0.iter().zip(ws) {
                         p[0] += f32::from(s[0]) * k;
                         p[1] += f32::from(s[1]) * k;
                         p[2] += f32::from(s[2]) * k;
                     }
-                    px.copy_from_slice(&p);
+                    *px = p;
                 }
             }
             for (s, &v) in sum.iter_mut().zip(&row) {
@@ -423,7 +423,7 @@ fn heif(bytes: &[u8], side: u32, cancel: &Cancel) -> Result<Raster, FingerprintE
         heifer::decode_preview_rgba8_with_control(bytes, &options, &control).map_err(failed)?;
     let (width, height) = (image.width, image.height);
     let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
-    rgb.extend(image.data.chunks_exact(4).flat_map(on_white));
+    rgb.extend(image.data.as_chunks::<4>().0.iter().flat_map(on_white));
     Ok(Raster {
         rgb,
         width: width as usize,
@@ -493,7 +493,13 @@ fn plain(bytes: &[u8], kind: Kind, cancel: &Cancel) -> Result<Raster, Fingerprin
     let mut rgb = if image.color().has_alpha() {
         let rgba = image.into_rgba8();
         let (w, h) = rgba.dimensions();
-        let flat = rgba.as_raw().chunks_exact(4).flat_map(on_white).collect();
+        let flat = rgba
+            .as_raw()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(on_white)
+            .collect();
         RgbImage::from_raw(w, h, flat).ok_or_else(|| unreadable("wrong size"))?
     } else {
         image.into_rgb8()
@@ -505,7 +511,7 @@ fn plain(bytes: &[u8], kind: Kind, cancel: &Cancel) -> Result<Raster, Fingerprin
 }
 
 /// One RGBA pixel over white, as most programs save a transparent picture to JPEG.
-fn on_white(px: &[u8]) -> [u8; 3] {
+fn on_white(px: &[u8; 4]) -> [u8; 3] {
     let a = u32::from(px[3]);
     let over = |v: u8| ((u32::from(v) * a + 255 * (255 - a) + 127) / 255) as u8;
     [over(px[0]), over(px[1]), over(px[2])]

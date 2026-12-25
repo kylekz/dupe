@@ -68,7 +68,7 @@ pub(crate) fn photo_or_stop(
 }
 
 /// Luma and the two colour differences of an 8-bit sRGB pixel (JPEG's own formula).
-fn ycc(px: &[u8]) -> [f32; 3] {
+fn ycc(px: &[u8; 3]) -> [f32; 3] {
     let (r, g, b) = (f32::from(px[0]), f32::from(px[1]), f32::from(px[2]));
     let y = 0.299 * r + 0.587 * g + 0.114 * b;
     [y, 128.0 + (b - y) * 0.564_334, 128.0 + (r - y) * 0.713_267]
@@ -99,7 +99,7 @@ fn hash(luma: &[f32]) -> u64 {
     for (y, row) in cells.iter_mut().enumerate() {
         for (x, cell) in row.iter_mut().enumerate() {
             let (left, right) = (x * SIDE / 9, (x + 1) * SIDE / 9);
-            for line in luma.chunks_exact(SIDE).skip(y * 8).take(8) {
+            for line in luma.as_chunks::<SIDE>().0.iter().skip(y * 8).take(8) {
                 *cell += line[left..right].iter().sum::<f32>() / (right - left) as f32;
             }
         }
@@ -183,7 +183,7 @@ impl Picture {
         let mut sums = vec![[0f32; 3]; half_w * half_h];
         for (y, line) in image.as_raw().chunks_exact(width * 3).enumerate() {
             let sums = &mut sums[y / 2 * half_w..];
-            for (x, px) in line.chunks_exact(3).enumerate() {
+            for (x, px) in line.as_chunks::<3>().0.iter().enumerate() {
                 let [l, cb, cr] = ycc(px);
                 luma.push((l + 0.5) as u8);
                 let sum = &mut sums[x / 2];

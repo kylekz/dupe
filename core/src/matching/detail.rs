@@ -28,6 +28,9 @@ const SCALE: f64 = 0.7;
 /// The most pixels compared.
 const MOST_PIXELS: f64 = 750_000.0;
 
+/// A thumbnail with fewer pixels than this does not show which shot of a burst it is of.
+const THUMBNAIL: u64 = 40_000;
+
 /// The side of the smallest block, in pixels compared.
 const CELL: usize = 4;
 
@@ -47,6 +50,9 @@ pub(super) struct Difference {
     pub(super) brightness: f32,
     /// The largest change of brightness among pixels of about one brightness.
     pub(super) tone: f32,
+    /// How bright the first picture is, and how much that varies over large blocks.
+    pub(super) level: f32,
+    pub(super) spread: f32,
     /// Change of sharpness: 1 is as much as a light blur.
     pub(super) sharpness: f32,
     /// The typical noise in smooth places (levels), and in busy ones (parts of the texture).
@@ -69,6 +75,8 @@ pub(super) struct Difference {
     pub(super) page: bool,
     /// File size in bits for each pixel compared, of the smaller file.
     pub(super) bits: f32,
+    /// The smaller file's size against the larger one's.
+    pub(super) even: f32,
 }
 
 /// Both pictures at one size.
@@ -410,10 +418,20 @@ fn stands_out(points: &[(f32, f32)], floor: f32) -> f32 {
     (worst / 2.0).exp()
 }
 
+/// The brightness of large blocks, and how it changed.
+struct Tone {
+    contrast: f32,
+    brightness: f32,
+    worst: f32,
+    /// The mean and the spread of the first picture's.
+    level: f32,
+    spread: f32,
+}
+
 /// The mean change of brightness of large blocks: contrast and brightness as a line
 /// through all of them, and the largest change among those of about one brightness.
 /// Large blocks, because sharpening alone changes the contrast of small ones.
-fn tone(blocks: &Blocks) -> (f32, f32, f32) {
+fn tone(blocks: &Blocks) -> Tone {
     let points: Vec<(f64, f64)> = blocks.sums.iter().map(|s| (s.a / s.n, s.b / s.n)).collect();
     let n = points.len() as f64;
     let (mean_a, mean_b) = points
@@ -438,7 +456,13 @@ fn tone(blocks: &Blocks) -> (f32, f32, f32) {
         .filter(|b| b.1 >= few)
         .map(|b| (b.0 / b.1 as f64).abs())
         .fold(0.0, f64::max);
-    (contrast as f32, (mean_b - mean_a) as f32, worst as f32)
+    Tone {
+        contrast: contrast as f32,
+        brightness: (mean_b - mean_a) as f32,
+        worst: worst as f32,
+        level: mean_a as f32,
+        spread: (spread / n).sqrt() as f32,
+    }
 }
 
 /// Changes of colour between two pictures.
@@ -542,6 +566,9 @@ pub(super) fn difference(a: &Picture, b: &Picture) -> Option<Difference> {
     if !one_shape(small.size, large.size) || small.size.0.min(small.size.1) < 48 {
         return None;
     }
+    if pixels(small) < pixels(large).min(THUMBNAIL) {
+        return None;
+    }
     let pair = Pair::new(small, large);
     let fit = Fit::of(&pair)?;
     let cells = Blocks::cells(&pair, &fit.left);
@@ -591,15 +618,17 @@ pub(super) fn difference(a: &Picture, b: &Picture) -> Option<Difference> {
             sum[2] + s.left_squared / s.n / n,
         ]
     });
-    let (contrast, brightness, tone) = tone(&cells.of(4, 4));
+    let tone = tone(&cells.of(4, 4));
     let colour = Colour::of(small, large, &pair);
     Some(Difference {
         scale: (pixels(small) as f64 / pixels(large) as f64).sqrt() as f32,
         pixels: (pair.width * pair.height) as u32,
         moved: fit.moved(),
-        contrast,
-        brightness,
-        tone,
+        contrast: tone.contrast,
+        brightness: tone.brightness,
+        tone: tone.worst,
+        level: tone.level,
+        spread: tone.spread,
         sharpness: fit.sharpness(),
         noise: noise.sqrt(),
         roughness: roughness.sqrt(),
@@ -613,6 +642,8 @@ pub(super) fn difference(a: &Picture, b: &Picture) -> Option<Difference> {
         parts: something.iter().filter(|&&n| n >= 3).count(),
         page: is_page(&large.luma),
         bits: small.file_size.min(large.file_size) as f32 * 8.0 / (pair.width * pair.height) as f32,
+        even: small.file_size.min(large.file_size) as f32
+            / small.file_size.max(large.file_size).max(1) as f32,
     })
 }
 
@@ -700,9 +731,9 @@ fn same_sound(a: &[Vec<f32>], b: &[Vec<f32>]) -> Option<bool> {
 }
 
 impl Difference {
-    /// Too little in it to compare.
+    /// Too little in it to compare: nothing in most parts, or only grain.
     fn blank(&self) -> bool {
-        self.parts < FEWEST_PARTS
+        self.parts < FEWEST_PARTS || self.spread < 2.0
     }
 
     /// How much is left, for choosing the closest of a few frames.
@@ -712,7 +743,7 @@ impl Difference {
 
     /// Whether all that is left is what saving a photo again leaves.
     fn is_noise(&self) -> bool {
-        !self.blank() && self.is_still(0.12) && self.worst <= self.limit() && self.grain_is_kept()
+        !self.blank() && self.is_still(0.07) && self.worst <= self.limit() && self.grain_is_kept()
     }
 
     /// The same for a frame of a video. Those are encoded far more roughly, and five
@@ -728,7 +759,8 @@ impl Difference {
             && self.brightness.abs() <= 1.0
             && self.tone <= 1.8
             && self.sharpness <= 1.2
-            && self.tint <= 0.75
+            // In the dark, less colour is as much of a change.
+            && self.tint <= 0.75 * (self.level / 64.0).clamp(0.3, 1.0)
             && self.saturation.abs() <= 0.06
             && self.patch <= 3.5
             && self.spot <= 9.0
@@ -758,6 +790,11 @@ impl Difference {
     /// bit less there is for a pixel.
     fn grain_is_kept(&self) -> bool {
         const UNSEEN: f32 = 0.4;
+        // A copy as good as its original is as good as equal to it. Two files of one
+        // size and one weight that differ all over came from the camera that way.
+        if self.same_size() && self.even > 0.85 {
+            return self.grain <= UNSEEN;
+        }
         let least = if self.same_size() { 0.006 } else { 0.02 };
         let lost = (1.1 * (-1.15 * (self.bits - 1.2)).exp2()).max(least);
         self.grain <= (self.fine * lost).max(UNSEEN)

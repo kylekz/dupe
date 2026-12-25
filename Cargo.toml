@@ -31,6 +31,8 @@ nsh-engine = "0.11.0"
 nsh-testing = "0.11.0"
 tempfile = "3"
 
-# Decoding pictures without optimising takes minutes in the tests.
+# Looking at pictures without optimising takes minutes in the tests.
 [profile.dev.package."*"]
+opt-level = 2
+[profile.dev.package.dupe-core]
 opt-level = 2

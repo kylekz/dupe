@@ -486,15 +486,12 @@ impl Scan<'_> {
             let size = prints[i].as_ref().map_or((0, 0), |p| p.size);
             u64::from(size.0) * u64::from(size.1)
         };
-        self.gather(
-            sets,
-            photos,
-            links,
-            level,
-            &best,
-            &confirm,
-            matching::two_shots,
-        )
+        let looks = Looks {
+            pixels: &best,
+            same: &confirm,
+            two_shots: matching::two_shots,
+        };
+        self.gather(sets, photos, links, level, &looks)
     }
 
     /// The groups among videos that look the same, and whether ffmpeg was missed.
@@ -594,15 +591,12 @@ impl Scan<'_> {
             others.iter().copied().filter(same).collect()
         };
         let best = |i: usize| self.info(sets[videos[i]][0]).pixels().unwrap_or(0);
-        let found = self.gather(
-            sets,
-            videos,
-            links,
-            level,
-            &best,
-            &confirm,
-            matching::two_takes,
-        )?;
+        let looks = Looks {
+            pixels: &best,
+            same: &confirm,
+            two_shots: matching::two_takes,
+        };
+        let found = self.gather(sets, videos, links, level, &looks)?;
         Ok((found, false))
     }
 
@@ -613,9 +607,7 @@ impl Scan<'_> {
         members: &[usize],
         mut links: Vec<Link>,
         level: MatchLevel,
-        pixels: &(dyn Fn(usize) -> u64 + Sync),
-        confirm: &(dyn Fn(usize, &[usize]) -> Vec<usize> + Sync),
-        two_shots: fn(&MediaInfo, &MediaInfo) -> bool,
+        looks: &Looks,
     ) -> Result<Vec<Found>, ScanError> {
         links.sort_unstable_by_key(|l| (l.a, l.b));
         let file = |i: usize| &self.files[sets[members[i]][0]];
@@ -631,7 +623,9 @@ impl Scan<'_> {
             .flat_map_iter(|island| {
                 // The best copy first: detail is compared at the smaller size of the two.
                 let mut order = island.clone();
-                order.sort_unstable_by_key(|&i| (std::cmp::Reverse((pixels(i), file(i).size)), i));
+                order.sort_unstable_by_key(|&i| {
+                    (std::cmp::Reverse(((looks.pixels)(i), file(i).size)), i)
+                });
                 let mut free: HashMap<usize, bool> = order.iter().map(|&i| (i, true)).collect();
                 let mut groups = Vec::new();
                 for &hub in &order {
@@ -652,13 +646,13 @@ impl Scan<'_> {
                     if others.is_empty() {
                         continue;
                     }
-                    let mut group = confirm(hub, &others);
+                    let mut group = (looks.same)(hub, &others);
                     if group.is_empty() {
                         continue;
                     }
                     group.insert(0, hub);
                     let infos = || group.iter().map(|&i| self.info(sets[members[i]][0]));
-                    if infos().any(|a| infos().any(|b| two_shots(a, b))) {
+                    if infos().any(|a| infos().any(|b| (looks.two_shots)(a, b))) {
                         // The others may still have copies among themselves.
                         continue;
                     }
@@ -688,9 +682,9 @@ impl Scan<'_> {
         for (n, group) in nodes.iter().enumerate() {
             group.iter().for_each(|&i| node[i] = n);
         }
-        for i in 0..members.len() {
-            if node[i] == usize::MAX {
-                node[i] = nodes.len();
+        for (i, node) in node.iter_mut().enumerate() {
+            if *node == usize::MAX {
+                *node = nodes.len();
                 nodes.push(vec![i]);
             }
         }
@@ -799,6 +793,14 @@ impl Scan<'_> {
             videos_need_ffmpeg,
         })
     }
+}
+
+/// How the members of a kind, by number, are told apart.
+struct Looks<'a> {
+    pixels: &'a (dyn Fn(usize) -> u64 + Sync),
+    /// Which of some others are the same as the first one, seen in detail.
+    same: &'a (dyn Fn(usize, &[usize]) -> Vec<usize> + Sync),
+    two_shots: fn(&MediaInfo, &MediaInfo) -> bool,
 }
 
 /// Two members that may belong together.

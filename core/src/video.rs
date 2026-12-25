@@ -189,11 +189,15 @@ impl Ffmpeg {
             .map_err(|e| FingerprintError::Unreadable(e.to_string()))?;
         let samples: Vec<f32> = out
             .stdout
-            .chunks_exact(2)
-            .map(|s| f32::from(i16::from_le_bytes([s[0], s[1]])) / 32768.0)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|s| f32::from(i16::from_le_bytes(*s)) / 32768.0)
             .collect();
         Ok(samples
-            .chunks_exact(AUDIO_RATE / LOUDNESS_RATE)
+            .as_chunks::<{ AUDIO_RATE / LOUDNESS_RATE }>()
+            .0
+            .iter()
             .map(|part| {
                 let power = part.iter().map(|s| s * s).sum::<f32>() / part.len() as f32;
                 // Nothing quieter than -60 dB is heard, or survives a re-save.
@@ -220,8 +224,9 @@ impl Ffmpeg {
                 .run(arguments(None, path, &output), LIMIT, cancel)
                 .ok()?;
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            let last = text.lines().filter_map(|l| l.strip_prefix("out_time_us="));
-            Some(last.last()?.trim().parse::<f64>().ok()? / 1000.0)
+            let mut lines = text.lines().rev();
+            let last = lines.find_map(|line| line.strip_prefix("out_time_us="))?;
+            Some(last.trim().parse::<f64>().ok()? / 1000.0)
         })?;
         (ms > 0.0).then_some(ms.round() as u64)
     }

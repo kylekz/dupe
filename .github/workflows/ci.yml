@@ -17,6 +17,7 @@ env:
   # Line numbers in a panic, without the gigabyte that full debug information takes.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
+# Every step reports, also after one fails: a run on Windows is too slow to learn one thing from.
 jobs:
   windows:
     name: Windows
@@ -42,17 +43,24 @@ jobs:
         continue-on-error: true
         run: choco install ffmpeg --yes --no-progress
       - name: Test the engine
-        run: cargo test -p dupe-core --locked
+        if: ${{ !cancelled() }}
+        run: cargo test -p dupe-core --locked --no-fail-fast
       - name: Test the app
-        run: cargo test -p dupe --locked
+        if: ${{ !cancelled() }}
+        run: cargo test -p dupe --locked --no-fail-fast
       - name: Build the app
+        id: build
+        if: ${{ !cancelled() }}
         run: cargo build --release --locked
       - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         with:
           version: v0.11.0
       - name: Package the app
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: nsh package --target windows --out dist
       - name: Keep the packaged app
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dupe-windows
@@ -91,6 +99,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
       - name: Build the app
+        if: ${{ !cancelled() }}
         run: cargo build --release --locked

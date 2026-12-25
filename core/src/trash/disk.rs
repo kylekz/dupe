@@ -2,6 +2,7 @@
 //! writing dupe's own records whole or not at all.
 
 use std::{
+    collections::HashSet,
     fs::{self, File, FileTimes, Metadata},
     io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
@@ -41,17 +42,45 @@ pub(super) fn is_folder(path: &Path) -> bool {
     fs::metadata(sys::real(path)).is_ok_and(|meta| meta.is_dir())
 }
 
-pub(super) fn make_folders(path: &Path) -> io::Result<()> {
-    point("make folder")?;
-    fs::create_dir_all(sys::real(path))
+pub(super) fn make_folders(path: &Path) -> Result<(), Trouble> {
+    (|| {
+        point("make folder")?;
+        let new: Vec<PathBuf> = not_there(path.ancestors()).collect();
+        fs::create_dir_all(sys::real(path))?;
+        // Else a power cut could take the new folders, and with them what moves in.
+        (new.iter().filter_map(|folder| folder.parent()))
+            .try_for_each(|folder| sys::sync_folder(&sys::real(folder)))
+    })()
+    .map_err(|error: io::Error| match trouble(&error) {
+        Trouble::Other(_) => Trouble::Other(format!(
+            "The folder it would go to could not be made. The system said: {error}"
+        )),
+        other => other,
+    })
 }
 
-/// Removes `path` if it is an empty folder. A link or junction to one stays.
-pub(super) fn remove_empty_folder(path: &Path) -> io::Result<()> {
-    if !stat(path)?.is_dir() {
-        return Err(io::ErrorKind::NotADirectory.into());
+/// The first of `folders`, from the inside out, up to one that is there.
+pub(super) fn not_there<'a>(
+    folders: impl Iterator<Item = &'a Path>,
+) -> impl Iterator<Item = PathBuf> {
+    folders
+        .take_while(|folder| !is_there(folder))
+        .map(Path::to_path_buf)
+}
+
+/// Removes the folders above `file` that are empty now and in `made`, by their
+/// keys: those that dupe made. A link or junction to one stays.
+pub(super) fn remove_empty_folders(file: &Path, made: &HashSet<String>) {
+    for folder in file.ancestors().skip(1) {
+        if !made.contains(&paths::key(folder)) {
+            break;
+        }
+        match stat(folder) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(meta) if meta.is_dir() && fs::remove_dir(sys::real(folder)).is_ok() => {}
+            _ => break,
+        }
     }
-    fs::remove_dir(sys::real(path))
 }
 
 pub(super) fn is_cloud_only(meta: &Metadata) -> bool {
@@ -74,11 +103,17 @@ pub(super) fn same_time(a: Option<i64>, b: Option<i64>) -> bool {
     }
 }
 
+/// Whether a file is still what the scan saw. Without a write time the size decides.
+pub(super) fn is_as_scanned(now: &Metadata, size: u64, modified_ms: Option<i64>) -> bool {
+    let modified = now.modified().ok().map(to_ms);
+    now.len() == size && (modified_ms.is_none() || same_time(modified, modified_ms))
+}
+
 /// What a file was like at one moment, to know it again after a crash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Mark {
     pub size: u64,
-    pub modified_ms: Option<i64>,
+    modified_ms: Option<i64>,
     created_ms: Option<i64>,
     /// The file's number on its drive, which a rename does not change.
     number: Option<String>,
@@ -138,51 +173,29 @@ pub(super) fn is_same_file(a: &Path, b: &Path) -> io::Result<bool> {
     }
 }
 
-/// What went wrong by dupe's own account rather than the system's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Finding {
-    Changed,
-    CopyDiffers,
-    PartInTheWay,
-}
-
-impl std::fmt::Display for Finding {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Changed => "It changed in the meantime.",
-            Self::CopyDiffers => {
-                "Its copy on the other drive did not match it, so it stays. Check that drive."
-            }
-            Self::PartInTheWay => {
-                "A temporary copy from an earlier try could not be removed. Try again later."
-            }
-        })
-    }
-}
-
-impl std::error::Error for Finding {}
-
 /// The file is no longer the one that was looked at.
 pub(super) fn changed() -> io::Error {
-    io::Error::other(Finding::Changed)
+    io::Error::other(Trouble::Changed)
 }
 
-/// An error in the terms the user is told.
+/// An error in the terms the user is told. dupe's own findings go through
+/// [`io::Error`] as the [`Trouble`] they are.
 pub(super) fn trouble(error: &io::Error) -> Trouble {
     use io::ErrorKind as Kind;
     if sys::is_busy(error) {
         return Trouble::InUse;
     }
-    if let Some(finding) = error.get_ref().and_then(|inner| inner.downcast_ref()) {
-        return match finding {
-            Finding::Changed => Trouble::Changed,
-            other => Trouble::Other(other.to_string()),
-        };
+    if let Some(own) = error.get_ref().and_then(|inner| inner.downcast_ref()) {
+        return Trouble::clone(own);
     }
     match error.kind() {
         Kind::PermissionDenied | Kind::ReadOnlyFilesystem => Trouble::NoPermission,
         Kind::StorageFull | Kind::QuotaExceeded => Trouble::DiskFull,
         Kind::FileTooLarge => too_large(),
+        // ERROR_INVALID_NAME: too long for one name, or with a character this drive cannot store.
+        Kind::InvalidFilename if error.raw_os_error() == Some(123) && cfg!(windows) => {
+            Trouble::Other("The drive it would go to does not allow its name.".into())
+        }
         Kind::InvalidFilename => {
             Trouble::Other("Its path in the new place would be too long.".into())
         }
@@ -244,7 +257,8 @@ impl Patience {
     }
 }
 
-/// Writes `file` whole or not at all, and waits until the disk has it.
+/// Writes `file` whole or not at all, and waits until the disk has it. Makes
+/// its folder if someone cleared that away.
 pub(crate) fn write_whole(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let folder = file.parent().unwrap_or(Path::new("."));
     static WRITES: AtomicU32 = AtomicU32::new(0);
@@ -255,6 +269,7 @@ pub(crate) fn write_whole(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let temporary = sys::real(&folder.join(name));
     let written = (|| {
         point("record: create")?;
+        fs::create_dir_all(sys::real(folder))?;
         let mut out = File::create(&temporary)?;
         point("record: write")?;
         out.write_all(bytes)?;
@@ -278,18 +293,29 @@ pub(crate) fn read_whole(file: &Path) -> io::Result<Vec<u8>> {
     Patience::new().retry(|| fs::read(sys::real(file)))
 }
 
-/// Gives a damaged settings file another name instead of losing it.
-pub(crate) fn set_aside(file: &Path) {
-    let mut name = file.as_os_str().to_os_string();
-    name.push(".bad");
-    for number in 2..100 {
-        match sys::rename_new(&sys::real(file), &sys::real(Path::new(&name)), false) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                name = file.as_os_str().to_os_string();
-                name.push(format!(".bad{number}"));
+/// Keeps what is in a settings file under another name, before the file is
+/// written anew without some of it: a copy of `text`, or the file itself when
+/// it could not be read.
+pub(crate) fn set_aside(file: &Path, text: Option<&[u8]>) {
+    for number in 1..100 {
+        let mut name = file.as_os_str().to_os_string();
+        name.push(match number {
+            1 => ".bad".into(),
+            _ => format!(".bad{number}"),
+        });
+        let name = Path::new(&name);
+        if is_there(name) {
+            // The same on every start, until the settings are saved.
+            if text.is_some() && fs::read(sys::real(name)).ok().as_deref() == text {
+                return;
             }
-            _ => return,
+            continue;
         }
+        let _ = match text {
+            Some(text) => write_whole(name, text),
+            None => sys::rename_new(&sys::real(file), &sys::real(name), false),
+        };
+        return;
     }
 }
 
@@ -318,6 +344,21 @@ pub(super) enum Stop {
     Trouble(Trouble),
     /// As `Trouble`, with a copy left in the new place that could not be cleared up.
     LeftCopy(Trouble),
+}
+
+impl From<Trouble> for Stop {
+    fn from(trouble: Trouble) -> Self {
+        Self::Trouble(trouble)
+    }
+}
+
+impl From<Stop> for Trouble {
+    fn from(stop: Stop) -> Self {
+        match stop {
+            Stop::Taken => Self::Other("Every name it could get there is taken.".into()),
+            Stop::Trouble(trouble) | Stop::LeftCopy(trouble) => trouble,
+        }
+    }
 }
 
 impl From<io::Error> for Stop {
@@ -487,7 +528,10 @@ impl<'a> Mover<'a> {
         point("create copy")?;
         let mut copy = File::create_new(part).map_err(|error| match error.kind() {
             // Not the name the file is to have, so another one would not help.
-            io::ErrorKind::AlreadyExists => io::Error::other(Finding::PartInTheWay),
+            io::ErrorKind::AlreadyExists => io::Error::other(Trouble::Other(
+                "A temporary copy from an earlier try could not be removed. Try again later."
+                    .into(),
+            )),
             _ => error,
         })?;
         let mut buffer = vec![0; CHUNK];
@@ -504,22 +548,33 @@ impl<'a> Mover<'a> {
         if copied != before.len() {
             return Err(changed());
         }
-        let mut times = FileTimes::new();
-        if let Ok(modified) = before.modified() {
-            times = times.set_modified(modified);
+        // Before the times, which it changes.
+        sys::copy_streams(from, part);
+        let times = [
+            before
+                .modified()
+                .map(|time| FileTimes::new().set_modified(time)),
+            before
+                .accessed()
+                .map(|time| FileTimes::new().set_accessed(time)),
+            Ok(sys::with_created(FileTimes::new(), &before)),
+        ];
+        // One by one: Windows gives zero for a time that a drive does not know,
+        // and turns down all that are set together with it. Not every drive can
+        // keep them, and the content matters more.
+        for time in times.into_iter().flatten() {
+            let _ = copy.set_times(time);
         }
-        if let Ok(accessed) = before.accessed() {
-            times = times.set_accessed(accessed);
-        }
-        // Not every drive can keep them, and the content matters more.
-        let _ = copy.set_times(sys::with_created(times, &before));
         point("flush copy")?;
         copy.sync_all()?;
         drop(copy);
         point("compare")?;
         source.rewind()?;
         if !holds_the_same(&mut source, part, before.len())? {
-            return Err(io::Error::other(Finding::CopyDiffers));
+            return Err(io::Error::other(Trouble::Other(
+                "Its copy on the other drive did not match it, so it stays. Check that drive."
+                    .into(),
+            )));
         }
         sys::keep_attributes(&before, part);
         Ok((source, before))
@@ -566,10 +621,8 @@ impl<'a> Mover<'a> {
 
     /// True when there is nothing left to do.
     fn settle_one(&mut self, note: &Note) -> bool {
-        let now = match Mark::of(&note.from) {
-            Ok(now) => now,
-            // The move was finished, unless the whole drive is away.
-            Err(_) => return note.from.parent().is_some_and(is_folder),
+        let Ok(now) = Mark::of(&note.from) else {
+            return self.finish(note);
         };
         if !note.seen.looks_like(&now) {
             return true;
@@ -590,6 +643,23 @@ impl<'a> Mover<'a> {
             }
         }
         clean
+    }
+
+    /// Without the original the move was finished, as a rule. But two drives do
+    /// not keep one order: a power cut can undo the copy's last rename and not
+    /// the removal, and then the photo is only in the temporary copy.
+    fn finish(&mut self, note: &Note) -> bool {
+        let near = |path: &Path| path.parent().is_some_and(is_folder);
+        // A whole drive can be away.
+        if !near(&note.from) || !near(&note.to) {
+            return false;
+        }
+        let whole = plain_file(&note.part).is_some_and(|meta| meta.len() == note.seen.size);
+        if !whole || !is_gone(&note.from) || is_there(&note.to) {
+            return true;
+        }
+        let (part, to) = (sys::real(&note.part), sys::real(&note.to));
+        self.rename_real(&part, &to, true, "place copy").is_ok()
     }
 }
 

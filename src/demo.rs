@@ -1,10 +1,11 @@
 //! Sample data for building and photographing screens, in development builds only:
 //!
 //! `DUPE_DEMO=review cargo run`, with `start`, `scanning`, `review`,
-//! `moved` (the review after its files moved), `compare`, `trash` or
-//! `gallery`; add `,dark` or `,light` for an appearance, `,large` for large
-//! text, `,no-ffmpeg` for a computer without it, and `,many` for a scan of
-//! 100,000 files.
+//! `moved` (the review after its files moved), `stuck` (some of them could
+//! not), `thousands` (of groups), `none` (no duplicates), `compare`, `trash` or
+//! `gallery`; add `,dark` or `,light` for an appearance, `,large` or `,200%`
+//! for a text size, `,no-ffmpeg` for a computer without it, and `,many` for a
+//! scan of 100,000 files.
 //!
 //! [`DemoEngine`] answers in place of `dupe_core` and never touches a file.
 //! What it decides is a stand-in, good enough for the sample groups only.
@@ -25,7 +26,7 @@ use dupe_core::{
     settings::FolderSettings,
     trash::{
         Batch, Entry, EntryState, MoveRequest, NameProblem, PlaceProblem, RenameRequest, Renamed,
-        Report, TrashPlace,
+        Report, TrashPlace, Trouble,
     },
 };
 use nsh_core::prelude::*;
@@ -40,7 +41,6 @@ pub struct Demo {
     page: String,
     appearance: Option<Appearance>,
     text: Option<f32>,
-    large: bool,
     no_ffmpeg: bool,
     many: bool,
 }
@@ -52,7 +52,6 @@ pub fn requested() -> Option<Demo> {
         page: "review".into(),
         appearance: None,
         text: None,
-        large: false,
         no_ffmpeg: false,
         many: false,
     };
@@ -60,7 +59,7 @@ pub fn requested() -> Option<Demo> {
         match word {
             "dark" => demo.appearance = Some(Appearance::Dark),
             "light" => demo.appearance = Some(Appearance::Light),
-            "large" => demo.large = true,
+            "large" => demo.text = Some(1.5),
             "no-ffmpeg" => demo.no_ffmpeg = true,
             "many" => demo.many = true,
             "" => {}
@@ -82,6 +81,7 @@ impl Demo {
         Arc::new(DemoEngine {
             no_ffmpeg: self.no_ffmpeg,
             many: self.many,
+            stuck: self.page == "stuck",
             ..DemoEngine::new(self.page == "trash")
         })
     }
@@ -94,9 +94,6 @@ impl Demo {
         if self.text.is_some() {
             set_font_scale(self.text);
         }
-        if self.large {
-            set_font_scale(Some(1.5));
-        }
         match self.page.as_str() {
             "start" => {}
             "scanning" => {
@@ -105,6 +102,12 @@ impl Demo {
                 progress.leave_out(skipped());
                 store.pose_scan(progress, 110);
             }
+            "thousands" => store.show(thousands(5_000)),
+            "none" => store.show(ScanReport {
+                root: root(),
+                scanned: 11_380,
+                ..ScanReport::default()
+            }),
             "gallery" => {
                 store.show(report());
                 store.go(Page::Gallery);
@@ -118,7 +121,7 @@ impl Demo {
                     }
                     "compare" => store.go(Page::Compare(0)),
                     "trash" => store.go(Page::Trash),
-                    "moved" => {
+                    "moved" | "stuck" => {
                         spawn(async move {
                             while !store.is_planned() {
                                 timer(Duration::from_millis(20)).await;
@@ -342,6 +345,61 @@ fn report() -> ScanReport {
     }
 }
 
+/// The sample's groups over and over in other folders, with some similar
+/// shots, some groups of many copies, and files the scan left out.
+pub fn thousands(groups: usize) -> ScanReport {
+    let sample = report();
+    let mut many = ScanReport {
+        root: sample.root.clone(),
+        scanned: groups * 9,
+        ..ScanReport::default()
+    };
+    for at in 0..groups {
+        let group = &sample.groups[at % sample.groups.len()];
+        let first = many.files.len();
+        // One in fifty has the copies of a backup made again and again.
+        let times = if at % 50 == 49 { 12 } else { 1 };
+        for time in 0..times {
+            for file in group.files.iter().map(|f| &sample.files[*f]) {
+                let (stem, rest) = file
+                    .rel
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map_or(("", ""), |name| {
+                        name.split_at(name.find([' ', '.']).unwrap_or(name.len()))
+                    });
+                let folder = file.folder().join(format!("{}", 2015 + at % 10));
+                let folder = match time {
+                    0 => folder,
+                    n => Path::new("Backups").join(format!("{n:02}")).join(folder),
+                };
+                let mut file = file.clone();
+                file.rel = folder.join(format!("{stem}-{at:04}{rest}"));
+                file.path = many.root.join(&file.rel);
+                many.files.push(file);
+            }
+        }
+        many.groups.push(Group {
+            level: if at % 9 == 8 {
+                MatchLevel::Similar
+            } else {
+                group.level
+            },
+            files: (first..many.files.len()).collect(),
+        });
+    }
+    let skipped = |name: &str, reason| Skipped {
+        path: many.root.join(name),
+        reason,
+    };
+    many.skipped = vec![
+        skipped("Downloads/broken.jpg", SkipReason::Unreadable),
+        skipped("Camera Roll/IMG_0001.HEIC", SkipReason::CloudOnly),
+        skipped("Camera Roll/IMG_0002.HEIC", SkipReason::CloudOnly),
+    ];
+    many
+}
+
 /// `DUPE_DEMO=crowd`: a comparison of thirty copies with long names, one of
 /// similar shots, and one of pictures dupe cannot show.
 fn crowd() -> ScanReport {
@@ -428,7 +486,8 @@ fn half_way() -> Snapshot {
 /// The files it could not open.
 fn skipped() -> [Skipped; 2] {
     ["Camera Roll/2024/06/IMG_3312.HEIC", "Drone/DJI_0044.mov"].map(|rel| Skipped {
-        path: root().join(rel),
+        // With the system's own separators, as a scan has them.
+        path: root().join(rel).components().collect(),
         reason: SkipReason::Unreadable,
     })
 }
@@ -512,6 +571,8 @@ pub struct DemoEngine {
     batches: Mutex<Vec<Batch>>,
     no_ffmpeg: bool,
     many: bool,
+    /// Some files do not move at the first try.
+    stuck: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -526,6 +587,7 @@ impl DemoEngine {
             batches: Mutex::default(),
             no_ffmpeg: false,
             many: false,
+            stuck: false,
         };
         if moved {
             let report = report();
@@ -539,6 +601,8 @@ impl DemoEngine {
                     size: file(m.file).size,
                     modified_ms: None,
                     kept: file(m.kept).path.clone(),
+                    kept_size: file(m.kept).size,
+                    kept_modified_ms: None,
                 })
                 .collect();
             let renames: Vec<_> = plan
@@ -645,6 +709,9 @@ fn score(rule: Rule, file: &MediaFile, rules: &RuleSet) -> i64 {
 }
 
 fn decide(report: &ScanReport, group: &Group, rules: &RuleSet) -> Outcome {
+    if group.level == MatchLevel::Similar {
+        return Outcome::Undecided;
+    }
     let mut left = group.files.clone();
     for &rule in &rules.order {
         let formats = left.iter().map(|f| report.files[*f].format);
@@ -825,8 +892,22 @@ impl Engine for DemoEngine {
             std::thread::sleep(Duration::from_millis(60));
             on_file(done);
         }
-        let batch = self.record(root, place, moves, renames);
-        Ok((batch, Report::default()))
+        let mut outcome = Report::default();
+        let first = lock(&self.batches).is_empty();
+        let mut moves = moves.to_vec();
+        if self.stuck && first {
+            moves.retain(|m| {
+                let why = match m.path.file_name().and_then(|n| n.to_str()) {
+                    Some("IMG_4410 - Copy.jpg") => Trouble::InUse,
+                    Some("dunes_final.webp") => Trouble::Changed,
+                    _ => return true,
+                };
+                outcome.failed.push((m.path.clone(), why));
+                false
+            });
+        }
+        let batch = self.record(root, place, &moves, renames);
+        Ok((batch, outcome))
     }
 
     fn batches(&self) -> Vec<Batch> {

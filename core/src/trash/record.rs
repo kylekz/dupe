@@ -27,9 +27,6 @@ pub(super) struct Record {
     pub entries: Vec<Item>,
     #[serde(default)]
     pub renames: Vec<KeptName>,
-    /// The trash folders in use. Kept when the last file is gone from them.
-    #[serde(default, with = "paths::text::list")]
-    pub folders: Vec<PathBuf>,
     /// Folders that were not there before.
     #[serde(default, with = "paths::text::list")]
     pub made: Vec<PathBuf>,
@@ -62,25 +59,27 @@ pub(super) struct KeptName {
 }
 
 impl Item {
-    /// A file with the size and write time of the scan is at the old path.
-    pub fn looks_unchanged(&self) -> bool {
-        Mark::of(&self.original).is_ok_and(|now| self.seen.looks_like(&now))
-    }
-
     /// The original is still in its place, and not a copy that took its name.
     fn is_at_original(&self) -> bool {
         Mark::of(&self.original)
             .is_ok_and(|now| self.seen.looks_like(&now) && !self.seen.is_not(&now))
     }
 
-    pub fn is_in_trash(&self) -> bool {
+    /// The trashed file is there, and is not another one that has its name now.
+    /// Its write time does not count: a drive can round it, or move it an hour
+    /// between summer and winter.
+    fn is_in_trash(&self) -> bool {
+        let is_it = || {
+            disk::plain_file(&self.trashed).is_some_and(|now| {
+                now.len() == self.seen.size
+                    // Edited where it lies.
+                    || Mark::of(&self.trashed).is_ok_and(|now| self.seen.is(&now))
+            })
+        };
         match self.state {
             EntryState::Restored => false,
-            EntryState::InTrash => disk::plain_file(&self.trashed).is_some(),
-            EntryState::Planned => {
-                disk::plain_file(&self.trashed).is_some_and(|meta| meta.len() == self.seen.size)
-                    && !self.is_at_original()
-            }
+            EntryState::InTrash => is_it(),
+            EntryState::Planned => is_it() && !self.is_at_original(),
         }
     }
 
@@ -116,7 +115,7 @@ impl KeptName {
 }
 
 impl Record {
-    fn file(&self, folder: &Path) -> PathBuf {
+    pub fn file(&self, folder: &Path) -> PathBuf {
         folder.join(format!("{}.json", self.id))
     }
 
@@ -139,7 +138,7 @@ impl Record {
             if item.is_in_trash() {
                 item.state = EntryState::InTrash;
                 changed = true;
-            } else if !disk::is_there(&item.trashed) && item.looks_unchanged() {
+            } else if !disk::is_there(&item.trashed) && item.is_at_original() {
                 changed = true;
                 return false;
             }
@@ -193,7 +192,7 @@ pub(super) fn load_all(folder: &Path) -> Vec<Record> {
         })
         .filter_map(|path| serde_json::from_slice(&disk::read_whole(&path).ok()?).ok())
         .collect();
-    records.sort_by_key(|record| std::cmp::Reverse(record.order));
+    records.sort_by_key(|record| std::cmp::Reverse((record.order, record.when_ms)));
     records
 }
 
@@ -210,4 +209,9 @@ pub(super) fn in_trash(records: &[Record]) -> Vec<Vec<Entry>> {
                 .collect()
         })
         .collect()
+}
+
+/// The folders that dupe made for any of `records`, by key.
+pub(super) fn made(records: &[Record]) -> HashSet<String> {
+    super::keys(records.iter().flat_map(|record| &record.made))
 }

@@ -1,15 +1,14 @@
 //! The trash folder's page, headless, on the demo's sample data.
 
-use std::{sync::Once, time::Duration};
+use std::sync::Once;
 
 use nsh_core::{
     element::Root,
-    file_dialog::FileRequest,
     platform::{Idiom, Os},
     prelude::*,
 };
 use nsh_engine::EngineConfig;
-use nsh_testing::{DialogAnswer, Headless};
+use nsh_testing::Headless;
 
 /// The app with the sample's ten files in the trash folder.
 fn start() -> Headless {
@@ -31,9 +30,13 @@ fn start() -> Headless {
 #[test]
 fn every_file_says_where_it_was_and_what_stayed() {
     let app = start();
+    // `~/Pictures`, or `C:\Users\Ada\Pictures`.
+    let pictures = std::env::home_dir().unwrap().join("Pictures");
+    let trash = dupe::format::path(&pictures.join("!trash"));
+    let from = format!("from {}", dupe::format::path(&pictures));
     for text in [
-        "~/Pictures/!trash",
-        "from ~/Pictures",
+        &*trash,
+        &from,
         "157 MB",
         "These still take up space until you empty the folder.",
         "IMG_4410 - Copy.jpg",
@@ -83,6 +86,11 @@ fn everything_goes_back_at_once() {
 #[test]
 #[cfg(not(windows))]
 fn emptying_asks_and_then_sends_every_file() {
+    use std::time::Duration;
+
+    use nsh_core::file_dialog::FileRequest;
+    use nsh_testing::DialogAnswer;
+
     let mut app = start();
     // The answer when a test says nothing is Cancel.
     app.press("text:/^Empty into/").unwrap();

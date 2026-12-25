@@ -93,25 +93,45 @@ impl Returned {
 fn reason(trouble: &Trouble) -> SharedString {
     match trouble {
         Trouble::InUse => "Another program has it open. Close it there, then restore it.".into(),
-        Trouble::Changed | Trouble::KeptMissing => "It is no longer in the trash folder.".into(),
+        Trouble::Changed | Trouble::KeptMissing | Trouble::KeptChanged => {
+            "It is no longer in the trash folder.".into()
+        }
         Trouble::NoPermission => "You don’t have permission to write to its old folder.".into(),
         Trouble::DiskFull => "The drive it came from is full.".into(),
         Trouble::Other(what) => what.clone().into(),
     }
 }
 
-/// `a.jpg stayed in the trash folder: why`, for where the trash folder does not show.
+/// What did not go back to its place, in a sentence or two, for where the
+/// trash folder does not show.
 pub(super) fn summary(all: &[Returned]) -> Option<String> {
+    let mut said = Vec::new();
     let mut stayed = all.iter().flat_map(|r| &r.stayed);
-    let first = stayed.next()?;
-    let what = match 1 + stayed.count() {
-        1 => format!(
-            "{} stayed in the trash folder",
-            format::name(&first.original)
-        ),
-        n => format!("{} stayed in the trash folder", format::plural(n, "file")),
-    };
-    Some(format!("{what}: {}", first.why))
+    if let Some(first) = stayed.next() {
+        let what = match 1 + stayed.count() {
+            1 => format!(
+                "{} stayed in the trash folder",
+                format::name(&first.original)
+            ),
+            n => format!("{} stayed in the trash folder", format::plural(n, "file")),
+        };
+        said.push(format!("{what}: {}", first.why));
+    }
+    let mut elsewhere = all.iter().flat_map(|r| &r.elsewhere);
+    if let Some(first) = elsewhere.next() {
+        said.push(match 1 + elsewhere.count() {
+            1 => format!(
+                "{} came back as {}, because another file has its old name.",
+                format::name(&first.from),
+                format::name(&first.to)
+            ),
+            n => format!(
+                "{} came back with (restored) in their names, because other files have their old ones.",
+                format::plural(n, "file")
+            ),
+        });
+    }
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 #[cfg(test)]
@@ -156,7 +176,8 @@ mod tests {
         assert_eq!(returned.stayed[0].original, Path::new("/p/c.jpg"));
         assert_eq!(
             summary(&[returned]).unwrap(),
-            "c.jpg stayed in the trash folder: Another program has it open. Close it there, then restore it."
+            "c.jpg stayed in the trash folder: Another program has it open. Close it there, then restore it. \
+             b.jpg came back as b (restored).jpg, because another file has its old name."
         );
     }
 

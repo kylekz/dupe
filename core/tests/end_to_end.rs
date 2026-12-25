@@ -273,11 +273,14 @@ impl World {
             .iter()
             .map(|planned| {
                 let file = &report.files[planned.file];
+                let kept = &report.files[planned.kept];
                 MoveRequest {
                     path: file.path.clone(),
                     size: file.size,
                     modified_ms: file.modified_ms,
-                    kept: report.files[planned.kept].path.clone(),
+                    kept: kept.path.clone(),
+                    kept_size: kept.size,
+                    kept_modified_ms: kept.modified_ms,
                 }
             })
             .collect();

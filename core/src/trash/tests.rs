@@ -1,18 +1,22 @@
 //! Real files in temporary folders, with faults and crashes put in at every step.
 
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
 
 use tempfile::TempDir;
 
-use super::*;
+use super::{place::*, *};
 
+mod between;
 mod crash;
 mod moves;
 mod random;
 mod rules;
+#[cfg(windows)]
+mod windows;
 
 /// What the code under test calls between its steps.
 pub(super) mod fault {
@@ -88,8 +92,13 @@ struct World {
 
 impl World {
     fn new() -> Self {
+        Self::on(&std::env::temp_dir())
+    }
+
+    /// With its scanned folder in `drive`.
+    fn on(drive: &Path) -> Self {
         Self {
-            root: tempfile::tempdir().unwrap(),
+            root: tempfile::tempdir_in(drive).unwrap(),
             journal: tempfile::tempdir().unwrap(),
         }
     }
@@ -194,14 +203,18 @@ fn folders(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// What a scan would ask for.
+/// What a scan would ask for. Without a kept file, as if it had looked like `path`.
 fn ask(path: &Path, kept: &Path) -> MoveRequest {
     let meta = fs::metadata(path).unwrap();
+    let of_kept = fs::metadata(kept).unwrap_or_else(|_| meta.clone());
+    let modified_ms = |meta: &fs::Metadata| meta.modified().ok().map(disk::to_ms);
     MoveRequest {
         path: path.to_path_buf(),
         size: meta.len(),
-        modified_ms: meta.modified().ok().map(disk::to_ms),
+        modified_ms: modified_ms(&meta),
         kept: kept.to_path_buf(),
+        kept_size: of_kept.len(),
+        kept_modified_ms: modified_ms(&of_kept),
     }
 }
 
@@ -239,11 +252,14 @@ fn other_drive() -> Option<TempDir> {
     let here = tempfile::tempdir().ok()?;
     let from = here.path().join("probe");
     fs::write(&from, "").ok()?;
-    [r"/dev/shm", r"Z:\dev\shm"].iter().find_map(|folder| {
-        let there = tempfile::tempdir_in(folder).ok()?;
-        let error = sys::rename_new(&from, &there.path().join("probe"), false).err()?;
-        (error.kind() == io::ErrorKind::CrossesDevices).then_some(there)
-    })
+    // The last is there on GitHub's Windows machines.
+    ["/dev/shm", r"Z:\dev\shm", r"D:\"]
+        .iter()
+        .find_map(|folder| {
+            let there = tempfile::tempdir_in(folder).ok()?;
+            let error = sys::rename_new(&from, &there.path().join("probe"), false).err()?;
+            (error.kind() == io::ErrorKind::CrossesDevices).then_some(there)
+        })
 }
 
 /// Makes every move a copy, as if the trash folder were on another drive.

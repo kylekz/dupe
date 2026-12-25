@@ -15,7 +15,7 @@ fn library(world: &World) -> Vec<MoveRequest> {
     vec![ask(&loser, &kept), ask(&other, &kept), ask(&copy, &video)]
 }
 
-fn there_and_back(world: &World, place: &TrashPlace, trash: &Path) {
+pub(super) fn there_and_back(world: &World, place: &TrashPlace, trash: &Path) {
     let moves = library(world);
     let before = world.files();
     let folders_before = folders(world.root());
@@ -250,10 +250,9 @@ fn a_file_that_changes_during_the_clean_up_stays() {
 fn nothing_moves_without_the_copy_that_stays() {
     let world = World::new();
     let gone = world.path("gone.jpg");
-    let empty = world.write("empty.jpg", "");
     fs::create_dir(world.path("folder.jpg")).unwrap();
     #[cfg_attr(windows, allow(unused_mut, clippy::useless_vec))]
-    let mut kept = vec![gone, empty, world.path("folder.jpg")];
+    let mut kept = vec![gone, world.path("folder.jpg")];
     #[cfg(unix)]
     {
         let link = world.path("link.jpg");
@@ -273,6 +272,53 @@ fn nothing_moves_without_the_copy_that_stays() {
     assert_eq!(world.files(), before);
     assert!(!world.path("!trash").exists());
     assert!(world.journal().batches().is_empty());
+}
+
+/// Whatever the kept file has become, it is no longer known to be a copy.
+#[test]
+fn nothing_moves_when_the_copy_that_stays_has_changed() {
+    let world = World::new();
+    let touch = |path: &Path, seconds| {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    };
+    let names = ["emptied", "longer", "same size", "touched"];
+    let moves = names.map(|name| {
+        let kept = world.write(&format!("kept {name}.jpg"), "one");
+        ask(&world.write(&format!("{name}.jpg"), "one"), &kept)
+    });
+    fs::write(&moves[0].kept, "").unwrap();
+    fs::write(&moves[1].kept, "one and more").unwrap();
+    fs::write(&moves[2].kept, "two").unwrap();
+    touch(&moves[3].kept, 1_600_000_000);
+    let before = world.files();
+    let (batch, report) = world.run(&in_scanned(), &moves);
+    assert_eq!(batch.entries, []);
+    let expected = moves
+        .each_ref()
+        .map(|m| (m.path.clone(), Trouble::KeptChanged));
+    assert_eq!(report.failed, expected);
+    assert_eq!(world.files(), before);
+
+    // During the clean-up too, and a time the scan could not tell counts for nothing.
+    let mut moves = moves.map(|m| ask(&m.path, &m.kept));
+    moves[0].kept_modified_ms = None;
+    touch(&moves[0].kept, 1_600_000_000);
+    let last = moves[3].kept.clone();
+    let (_, report) = world
+        .journal()
+        .execute(world.root(), &in_scanned(), &moves, &[], &mut |done| {
+            if done == 3 {
+                fs::write(&last, "edited").unwrap();
+            }
+        })
+        .unwrap();
+    assert_eq!(report.done.len(), 3);
+    assert_eq!(
+        report.failed,
+        [(moves[3].path.clone(), Trouble::KeptChanged)]
+    );
 }
 
 #[test]
@@ -413,30 +459,6 @@ fn a_file_open_elsewhere_stays() {
         assert_eq!(fs::read_to_string(&open.path).unwrap(), "one");
         world.assert_journal_is_clean();
     }
-}
-
-#[test]
-fn a_full_disk_stops_the_clean_up() {
-    let world = World::new();
-    let kept = world.write("k.jpg", "one");
-    let moves = ["a.jpg", "b.jpg", "c.jpg"].map(|name| ask(&world.write(name, "one"), &kept));
-    let mut copies = 0;
-    let hook = move |name: &str| {
-        copies += usize::from(name == "create copy");
-        if name == "flush copy" && copies == 2 {
-            return Err(io::ErrorKind::StorageFull.into());
-        }
-        apart(name)
-    };
-    let before = world.files();
-    let (batch, report) = fault::with(hook, || world.run(&in_scanned(), &moves));
-    assert_eq!(report.done, [moves[0].path.clone()]);
-    let left = [&moves[1], &moves[2]].map(|m| (m.path.clone(), Trouble::DiskFull));
-    assert_eq!(report.failed, left);
-    assert_eq!(world.files().len(), before.len());
-    assert!(!world.files().keys().any(|name| name.contains(".part")));
-    assert_eq!(world.journal().batches(), [batch]);
-    world.assert_journal_is_clean();
 }
 
 /// Run by hand with `DUPE_SMALL_DRIVE` set to a folder on a file system of 1 MB.
@@ -908,8 +930,8 @@ fn forgetting_what_went_to_the_recycle_bin() {
     journal.forget(&batch.id, &all[2..]).unwrap();
     assert!(journal.batches().is_empty());
     assert!(!world.path("!trash").exists());
-    // A scan still leaves the folder out, should it come back.
-    assert_eq!(journal.trash_folders(world.root()), [world.path("!trash")]);
+    // Nothing of dupe's is left there: what the person makes of that name is theirs.
+    assert_eq!(journal.trash_folders(world.root()), Vec::<PathBuf>::new());
 }
 
 #[test]
@@ -926,11 +948,8 @@ fn trash_folders_for_a_scan() {
     run(&beside());
     run(&folder(away.path()));
     let journal = world.journal();
-    let expected = [
-        away.path().to_path_buf(),
-        world.path("2024/!trash"),
-        world.path("!trash"),
-    ];
+    // The one outside is nowhere a scan could come upon it.
+    let expected = [world.path("2024/!trash"), world.path("!trash")];
     assert_eq!(journal.trash_folders(world.root()), expected);
     // Of a folder further down, only what is in it.
     let inner = world.path("2024");
@@ -982,14 +1001,14 @@ fn names_that_are_not_unicode() {
     use std::os::unix::ffi::OsStrExt;
     let world = World::new();
     let kept = world.write("k.jpg", "one");
-    let name = OsStr::from_bytes(b"caf\xe9.jpg");
+    let name = std::ffi::OsStr::from_bytes(b"caf\xe9.jpg");
     let loser = world.root().join(name);
     put(&loser, "one");
     let taken = world.root().join("!trash").join(name);
     put(&taken, "taken");
     let (batch, report) = world.run(&in_scanned(), &[ask(&loser, &kept)]);
     assert_eq!(report.failed, []);
-    let numbered = OsStr::from_bytes(b"caf\xe9 (2).jpg");
+    let numbered = std::ffi::OsStr::from_bytes(b"caf\xe9 (2).jpg");
     assert_eq!(batch.entries[0].trashed.file_name(), Some(numbered));
     assert_eq!(world.journal().batches(), std::slice::from_ref(&batch));
     world
@@ -1005,7 +1024,7 @@ fn names_that_are_not_unicode() {
     use std::os::windows::ffi::OsStringExt;
     let world = World::new();
     let kept = world.write("k.jpg", "one");
-    let name = OsString::from_wide(&[0x61, 0xd800, 0x62, 0x2e, 0x6a, 0x70, 0x67]);
+    let name = std::ffi::OsString::from_wide(&[0x61, 0xd800, 0x62, 0x2e, 0x6a, 0x70, 0x67]);
     let loser = world.root().join(name);
     if fs::write(&loser, "one").is_err() {
         eprintln!("skipped: no such names here");

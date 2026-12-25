@@ -24,6 +24,9 @@ fn main() -> impl std::process::Termination {
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             app_id: "dev.dupe.app".to_owned(),
             size: (1440, 1000),
+            // A second start brings the window forward. Two in development, to test with.
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            single_instance: !cfg!(debug_assertions),
             ..Default::default()
         },
     )

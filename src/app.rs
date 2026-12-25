@@ -2,8 +2,12 @@
 //! what may be dropped on it.
 
 use nsh_core::{
-    desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes, WindowProgress},
-    element::desktop::window as app_window,
+    desktop::{
+        QuitRequestOptions, TitleBarOptions, TitleBarStyle, WindowAttributes, WindowProgress,
+    },
+    element::desktop::{
+        on_app_quit, on_quit_request, set_quit_request_options, window as app_window,
+    },
     prelude::*,
 };
 
@@ -22,6 +26,10 @@ pub struct Dragging(pub Signal<bool>);
 pub fn App() -> impl IntoElement {
     let store = make_store();
     provide_context(store);
+    // Ctrl+Q, and shutting Windows down: files on their way get there first.
+    set_quit_request_options(QuitRequestOptions::default().system(true));
+    on_quit_request(move || store.quit_when_done());
+    on_app_quit(move || store.before_quit());
     app_window()
         .id("main")
         .title("Dupe")

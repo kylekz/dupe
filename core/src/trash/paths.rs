@@ -12,16 +12,9 @@ pub(crate) fn fold(name: &OsStr) -> String {
     {
         use std::{fmt::Write, os::windows::ffi::OsStrExt};
         let mut folded = String::new();
-        for unit in char::decode_utf16(name.encode_wide()) {
+        for unit in char::decode_utf16(name.encode_wide().map(super::sys::upper)) {
             match unit {
-                Ok(c) => {
-                    // One letter to one letter, as NTFS does: "ß" is not "SS".
-                    let mut upper = c.to_uppercase();
-                    folded.push(match (upper.next(), upper.next()) {
-                        (Some(one), None) => one,
-                        _ => c,
-                    });
-                }
+                Ok(c) => folded.push(c),
                 Err(lone) => {
                     let _ = write!(folded, "\u{fffd}{:04X}", lone.unpaired_surrogate());
                 }
@@ -109,6 +102,17 @@ pub(crate) fn resolved(path: &Path) -> PathBuf {
         }
     }
     path.to_path_buf()
+}
+
+/// Whether `path` is in `folder` and not `folder` itself.
+pub(crate) fn inside(folder: &Path, path: &Path) -> bool {
+    below(folder, path).is_some_and(|rest| !rest.as_os_str().is_empty())
+}
+
+/// Whether `path` is `folder` or in it, by whichever name of theirs that shows:
+/// one drive can have two letters, and one share two names.
+pub(crate) fn holds(folder: &Path, path: &Path) -> bool {
+    below(folder, path).is_some() || below(&resolved(folder), &resolved(path)).is_some()
 }
 
 /// Paths in JSON: text when the path is Unicode, else its raw units, so that no

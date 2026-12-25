@@ -131,9 +131,9 @@ fn footer(store: Store) -> impl IntoElement {
         if left > 0 {
             let done = store.moved().map_or(0, |m| m.files);
             let stayed = if left == 1 {
-                "1 stayed where it is. Its frame says why.".to_owned()
+                "1 stayed where it is. The reason is under its picture.".to_owned()
             } else {
-                format!("{left} stayed where they are. Their frames say why.")
+                format!("{left} stayed where they are. The reasons are under their pictures.")
             };
             return format!("{} moved, {stayed}", format::plural(done, "file")).into();
         }
@@ -166,6 +166,26 @@ fn footer(store: Store) -> impl IntoElement {
             .busy(move || store.restoring().is_some())
             .on_press(move || store.undo())
     };
+    // The trash folder's path is beside the button that changes it. While it is
+    // typed the text keeps its width, so that the popover over the button stays.
+    let choosing = signal(false);
+    let width = signal(0.0);
+    let what = text(what)
+        .semibold()
+        .flex_shrink(1.0)
+        .on_layout(move |bounds: &Bounds<Points>| {
+            if !choosing.get_untracked() {
+                width.set(bounds.size.width.0.ceil());
+            }
+        })
+        .number_of_lines(move || u32::from(choosing.get()))
+        .style_with(move |s| {
+            if choosing.get() {
+                s.w(px(width.get()))
+            } else {
+                s
+            }
+        });
     footer_bar()
         .child(footer_total(
             figure,
@@ -175,8 +195,8 @@ fn footer(store: Store) -> impl IntoElement {
                 .items_center()
                 .gap_x(px(10.0))
                 .gap_y(px(2.0))
-                .child(text(what).semibold().flex_shrink(1.0))
-                .child(when(ready, place_popover)),
+                .child(what)
+                .child(when(ready, move || place_popover(choosing))),
             note,
         ))
         .child(when(

@@ -13,8 +13,6 @@ pub struct SwitchProps {
     pub checked: Prop<bool>,
     /// What it turns on, for screen readers: its visible text is beside it.
     pub label: Prop<SharedString>,
-    #[prop(default)]
-    pub disabled: Prop<bool>,
 }
 
 /// The events of [`Switch`].
@@ -29,14 +27,12 @@ pub enum SwitchEvent {
 pub fn Switch(props: SwitchProps, cx: Scope<SwitchEvent>) -> impl IntoElement {
     base::switch()
         .checked(props.checked)
-        .disabled(props.disabled)
         .accessibility_label(move || Some(props.label.get()))
         .on_change(move |next: &bool| cx.emit(SwitchEvent::Change(*next)))
         .flex_none()
         .rounded_full()
         .hit_slop(EdgeInsets::all(px(4.0)))
         .focus_visible(focus_ring)
-        .disabled_style(|s| s.opacity(0.45))
         .track_class("hover:bg-accent")
         .track_style(|s| {
             s.w(px(36.0))

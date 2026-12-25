@@ -9,14 +9,30 @@ use std::{
 
 use dupe_core::{
     rules::Outcome,
-    trash::{Batch, Entry, EntryState, Report, Trouble},
+    trash::{Batch, Entry, EntryState, Report, Trouble, Unlisted},
 };
-use nsh_core::prelude::*;
+use nsh_core::{element::desktop::current_window, prelude::*};
 
 use super::{
     Engine, Moved, Page, Returned, Shared, Store, Work, moving::Counter, recycle, returned,
 };
-use crate::format;
+use crate::format::{self, SYSTEM_TRASH};
+
+const CHANGED: &str =
+    "The trash folder changed in the meantime, so nothing was sent. Look at it again.";
+const LAST_COPY: &str =
+    "The copy kept instead is no longer there. This may be the last one, so it stayed.";
+
+/// What it means to send `total` files to the system's trash.
+fn sending(total: usize) -> String {
+    let it = if total == 1 { "it" } else { "them" };
+    let asks = if cfg!(windows) {
+        " Windows asks first if a file is too large for it and would be deleted for good."
+    } else {
+        ""
+    };
+    format!("Dupe can’t put {it} back after this, only {SYSTEM_TRASH} can.{asks}")
+}
 
 impl Store {
     /// Every clean-up with files still in a trash folder, newest first.
@@ -28,8 +44,35 @@ impl Store {
         let engine = self.engine();
         let this = *self;
         self.task(async move {
-            if let Ok(batches) = blocking(move || engine.batches()).await {
-                batch(|| this.set_batches(batches));
+            let read = blocking(move || (engine.batches(), engine.unlisted())).await;
+            // A move that began meanwhile reads them itself when it is done.
+            if let Ok((batches, unlisted)) = read
+                && !this.is_moving_untracked()
+            {
+                batch(|| {
+                    this.set_batches(batches);
+                    if this.unlisted.with_untracked(|now| **now != unlisted) {
+                        this.unlisted.set(Shared::new(unlisted));
+                    }
+                });
+            }
+        });
+    }
+
+    /// What was moved and cannot be listed: its record is damaged, or its
+    /// folder is not there.
+    pub fn unlisted(&self) -> Shared<Unlisted> {
+        self.unlisted.get()
+    }
+
+    /// Looks at the trash folders again when the user comes back to the
+    /// window: they may have changed them in Explorer, or plugged in a drive.
+    /// From the body of a component, for as long as it lives.
+    pub fn keep_looking(&self) {
+        let this = *self;
+        current_window().on_focus_change(move |focused| {
+            if focused && !this.is_moving_untracked() {
+                this.reload_batches();
             }
         });
     }
@@ -188,12 +231,12 @@ impl Store {
         self.task(async move {
             this.asking.set(true);
             let sure = crate::ui::confirm(
-                format!("Send {} to {}?", format::plural(total, "file"), crate::format::SYSTEM_TRASH),
-                if cfg!(windows) {
-                    "Dupe can’t put them back after this, only the Recycle Bin can. Windows asks you first about any file it would have to delete instead."
-                } else {
-                    "Dupe can’t put them back after this, only the system trash can."
-                },
+                format!(
+                    "Send {} to {}?",
+                    format::plural(total, "file"),
+                    SYSTEM_TRASH
+                ),
+                sending(total),
                 "Empty trash folder",
             )
             .await;
@@ -202,36 +245,63 @@ impl Store {
                 return;
             }
             if this.batches.get_untracked() != batches {
-                this.say("The trash folder changed in the meantime, so nothing was sent. Look at it again.");
+                this.say(CHANGED);
                 return;
             }
             this.notice.set(None);
             this.restoring.set(Some(Work { done: 0, total }));
             this.previews.hold().await;
-            let sent = recycle::send(files, move |done| {
+            // Only what was on screen when the user said yes, and never what
+            // may be the last copy of a photo.
+            let engine = this.engine();
+            let looked = blocking(move || (engine.batches(), engine.last_copies())).await;
+            let last = match looked {
+                Ok((now, last)) if now == *batches => last,
+                other => {
+                    batch(|| {
+                        this.restoring.set(None);
+                        if let Ok((now, _)) = other {
+                            this.set_batches(now);
+                        }
+                        this.say(CHANGED);
+                    });
+                    this.previews.release();
+                    this.close_if_asked();
+                    return;
+                }
+            };
+            let last: HashSet<_> = last.into_iter().collect();
+            let (stays, files): (Vec<_>, _) = files.into_iter().partition(|f| last.contains(f));
+            let mut sent = recycle::send(files, move |done| {
                 this.restoring.set(Some(Work { done, total }));
             })
             .await;
-            let returned = batches.iter().filter_map(|b| Returned::not_sent(b, &sent));
-            let returned: Vec<_> = returned.collect();
+            (sent.stayed).extend(stays.into_iter().map(|file| (file, LAST_COPY.into())));
             let engine = this.engine();
+            let of = batches.clone();
             let forgotten = blocking(move || {
-                let sent: HashSet<_> = sent.gone.into_iter().collect();
-                for batch in batches.iter() {
-                    let mut gone = in_trash(batch);
-                    gone.retain(|path| sent.contains(path));
-                    if let Err(error) = engine.forget(&batch.id, &gone) {
+                let gone: HashSet<_> = sent.gone.iter().collect();
+                for batch in of.iter() {
+                    let mut files = in_trash(batch);
+                    files.retain(|path| gone.contains(path));
+                    if files.is_empty() {
+                        continue;
+                    }
+                    if let Err(error) = engine.forget(&batch.id, &files) {
                         log::error!("the record of moved files: {error}");
                     }
                 }
-                engine.batches()
+                (engine.batches(), sent)
             })
             .await;
             batch(|| {
                 this.restoring.set(None);
-                this.returned.set(Shared::new(returned));
                 match forgotten {
-                    Ok(batches) => this.set_batches(batches),
+                    Ok((left, sent)) => {
+                        let returned = batches.iter().filter_map(|b| Returned::not_sent(b, &sent));
+                        this.returned.set(Shared::new(returned.collect()));
+                        this.set_batches(left);
+                    }
                     Err(_) => this.reload_batches(),
                 }
             });

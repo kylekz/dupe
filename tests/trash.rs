@@ -38,7 +38,7 @@ fn every_file_says_where_it_was_and_what_stayed() {
         &*trash,
         &from,
         "157 MB",
-        "These still take up space until you empty the folder.",
+        "These still take up space until you empty this folder and the system’s trash.",
         "IMG_4410 - Copy.jpg",
         "Iceland 2023",
         // The kept copy under its new name, and with its folder when it has
@@ -111,4 +111,18 @@ fn emptying_asks_and_then_sends_every_file() {
     let sent = app.screen().file_requests().iter();
     let sent = sent.filter(|r| matches!(r, FileRequest::MoveToTrash(_)));
     assert_eq!(sent.count(), 10);
+}
+
+#[test]
+fn the_keyboard_restores_one_file_after_another() {
+    let mut app = start();
+    for _ in 0..3 {
+        app.press_key("tab").unwrap();
+    }
+    for left in [9, 8, 7] {
+        app.press_key("space").unwrap();
+        app.wait_for(&format!("{left} files in the trash folder"))
+            .unwrap();
+    }
+    assert!(app.shows("DSC_0192 (1).jpg is back in Iceland 2023"));
 }

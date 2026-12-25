@@ -22,17 +22,10 @@ const ROW: f32 = 34.0;
 const LIST: f32 = 238.0;
 const CHOSEN: f32 = 186.0;
 
-/// A folder relative to the scanned one, as people write it. The scanned
-/// folder itself goes by its name.
+/// A folder relative to the scanned one, as people write it.
 pub fn folder_label(store: Store, folder: &Path) -> String {
-    if folder.as_os_str().is_empty() {
-        let root = store.report(|r| r.root.clone()).unwrap_or_default();
-        return match root.file_name() {
-            Some(name) => name.to_string_lossy().into_owned(),
-            None => format::path(&root),
-        };
-    }
-    folder.display().to_string()
+    let label = store.report(|r| format::inside(&r.root, folder));
+    label.unwrap_or_default()
 }
 
 /// Every folder with files of `report` in it or in a folder inside it, by
@@ -76,23 +69,21 @@ fn prefer(store: Store, folder: PathBuf) {
 }
 
 /// "Choose…" on the rule's row, and what it opens.
-pub fn folders_popover(_store: Store) -> impl IntoElement {
+pub fn folders_popover() -> impl IntoElement {
     let open = signal(false);
-    popover()
+    let inside = element_ref();
+    popover(open, inside)
         .placement(Placement::Right)
-        .open(move || Some(open.get()))
-        .on_open_change(move |e: &nsh_base::PopoverEvent| {
-            if let nsh_base::PopoverEvent::OpenChange(next, _) = e {
-                open.set(*next);
-            }
-        })
         .trigger(
             button()
                 .label("Choose…")
                 .accessibility_label("Choose preferred folders")
                 .size(ButtonSize::XSmall),
         )
-        .child(folder_picker().on_done(move || open.set(false)))
+        .child(
+            popover_panel(inside, "Preferred folders")
+                .child(folder_picker().on_done(move || open.set(false))),
+        )
 }
 
 /// The events of [`FolderPicker`].
@@ -121,6 +112,7 @@ pub fn FolderPicker(cx: Scope<FolderPickerEvent>) -> impl IntoElement {
         });
         Rc::new(others)
     });
+    let (chosen_focus, others_focus) = (RowFocus::new(), RowFocus::new());
     let none_chosen = move || store.setting(|s| s.rules.preferred_folders.is_empty());
     view()
         .w(|| px((380.0 * font_scale()).clamp(380.0, 520.0)))
@@ -151,7 +143,9 @@ pub fn FolderPicker(cx: Scope<FolderPickerEvent>) -> impl IntoElement {
                     .child(each(
                         move || chosen(store),
                         |folder| folder.clone(),
-                        move |folder, at| chosen_row(store, folder.get_untracked(), at),
+                        move |folder, at| {
+                            chosen_row(store, folder.get_untracked(), at, chosen_focus)
+                        },
                     ))
             }),
         )
@@ -190,7 +184,7 @@ pub fn FolderPicker(cx: Scope<FolderPickerEvent>) -> impl IntoElement {
             .otherwise(move || {
                 list(
                     move || others.with(|o| o.len()),
-                    move |at| other_row(store, others, at),
+                    move |at| other_row(store, others, at, others_focus),
                 )
                 .key_at(move |i| others.with(|o| o.get(i).map(|(folder, _)| folder.clone())))
                 .estimated_item_size(px(ROW))
@@ -234,11 +228,18 @@ fn folder_text(store: Store, folder: impl Fn() -> PathBuf + Copy + 'static) -> T
         .flex_shrink(1.0)
 }
 
-fn chosen_row(store: Store, folder: PathBuf, at: ReadSignal<usize>) -> impl IntoElement {
+fn chosen_row(
+    store: Store,
+    folder: PathBuf,
+    at: ReadSignal<usize>,
+    focus: RowFocus,
+) -> impl IntoElement {
     let label = folder_label(store, &folder);
     let folder = stored(folder);
     let of = move || folder.with(|f| f.clone());
-    let last = move || at.get() + 1 == store.setting(|s| s.rules.preferred_folders.len());
+    let count = move || store.setting(|s| s.rules.preferred_folders.len());
+    let remove = element_ref();
+    let leave = focus.row(remove, move || at.get(), move |gone| last_or(gone, count()));
     let step = move |by: isize| {
         let from = at.get_untracked();
         let to = from.saturating_add_signed(by);
@@ -268,28 +269,20 @@ fn chosen_row(store: Store, folder: PathBuf, at: ReadSignal<usize>) -> impl Into
                 .flex_row()
                 .flex_none()
                 .gap(px(2.0))
-                .child(
-                    icon_button()
-                        .icon(IconName::ChevronUp)
-                        .label(format!("Move {label} up"))
-                        .quiet(true)
-                        .disabled(move || at.get() == 0)
-                        .on_press(move || step(-1)),
-                )
-                .child(
-                    icon_button()
-                        .icon(IconName::ChevronDown)
-                        .label(format!("Move {label} down"))
-                        .quiet(true)
-                        .disabled(last)
-                        .on_press(move || step(1)),
-                )
+                .child(movers(
+                    &label,
+                    move || at.get() == 0,
+                    move || at.get() + 1 == count(),
+                    step,
+                ))
                 .child(
                     icon_button()
                         .icon(IconName::Close)
                         .label(format!("Remove {label}"))
                         .quiet(true)
+                        .element_ref(&remove)
                         .on_press(move || {
+                            leave();
                             let folder = of();
                             store.change(|s| s.rules.preferred_folders.retain(|f| *f != folder));
                         }),
@@ -297,10 +290,16 @@ fn chosen_row(store: Store, folder: PathBuf, at: ReadSignal<usize>) -> impl Into
         )
 }
 
+/// Row `at`, or the last of `count` when there are not as many.
+fn last_or(at: usize, count: usize) -> Option<usize> {
+    Some(at.min(count.checked_sub(1)?))
+}
+
 fn other_row(
     store: Store,
     others: Memo<Rc<Vec<(PathBuf, usize)>>>,
     at: Position,
+    focus: RowFocus,
 ) -> impl IntoElement {
     let row = computed(move || {
         others
@@ -308,13 +307,26 @@ fn other_row(
             .unwrap_or_default()
     });
     let copies = move || format::plural(row.with(|r| r.1), "file");
+    let one = OnePress::new();
+    let own = element_ref();
+    let heir = move |gone| last_or(gone, others.with(|o| o.len()));
+    let leave = focus.row(own, move || at.index(), heir);
     row_button()
+        .element_ref(&own)
         .h(move || px(ROW * font_scale()))
         .accessibility_label(move || {
             let folder = row.with(|r| folder_label(store, &r.0));
             Some(format!("Prefer {folder}, {}", copies()).into())
         })
-        .on_press(move || prefer(store, row.with_untracked(|r| r.0.clone())))
+        .on_mouse_up(move |e: &MouseEvent| one.released(e))
+        .on_press(move || {
+            // The next folder comes under the pointer when this one leaves.
+            let folder = row.with_untracked(|r| r.0.clone());
+            if one.takes(folder.display().to_string().into()) {
+                leave();
+                prefer(store, folder);
+            }
+        })
         .child(icon(IconName::Folder, 16.0))
         .child(folder_text(store, move || row.with(|r| r.0.clone())).flex_1())
         .child(

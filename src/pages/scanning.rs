@@ -14,7 +14,7 @@ use nsh_core::{
     time::Instant,
 };
 
-use super::{back_keys, start::drop_box};
+use super::{NO_FFMPEG, back_keys, start::drop_box};
 use crate::{
     format,
     store::{Page, Preview, STAGES, Store, store},
@@ -650,7 +650,7 @@ fn nothing_says(report: &ScanReport, look: Look) -> (&'static str, Vec<String>) 
                 lines.push("Only identical files were looked for. A copy at another size or quality would not show up.".into());
             }
             if report.videos_need_ffmpeg {
-                lines.push("Re-saved videos were not compared, since that needs ffmpeg.".into());
+                lines.push(NO_FFMPEG.into());
             }
             "No duplicates found"
         }

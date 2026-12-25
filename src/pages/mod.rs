@@ -13,9 +13,11 @@ mod trash;
 pub use gallery::*;
 pub use {compare::*, review::*, scanning::*, start::*, trash::*};
 
+use dupe_core::{MatchLevel, MediaKind};
 use nsh_core::prelude::*;
 
 use crate::{
+    format,
     store::{Page, Store},
     ui::*,
 };
@@ -54,6 +56,20 @@ fn back_keys(store: Store, free: impl Fn() -> bool + 'static) {
         }
     });
 }
+
+/// What is alike in a group of `files`: `Same picture, 3 copies`.
+fn match_kind(level: MatchLevel, kind: MediaKind, files: usize) -> String {
+    let files = format::count(files);
+    match (level, kind) {
+        (MatchLevel::Identical, _) => format!("Identical, {files} copies"),
+        (MatchLevel::Resaved, MediaKind::Photo) => format!("Same picture, {files} copies"),
+        (MatchLevel::Resaved, MediaKind::Video) => format!("Same video, {files} copies"),
+        (MatchLevel::Similar, _) => format!("Similar shots, {files} files"),
+    }
+}
+
+/// Why re-saved videos are not among the groups.
+const NO_FFMPEG: &str = "Re-saved videos were not compared, since that needs ffmpeg.";
 
 /// Pushes what follows it to the end of a header.
 fn spacer() -> View {

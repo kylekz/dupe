@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use dupe_core::trash::{Batch, Entry, EntryState, Renamed, TrashPlace};
+use dupe_core::trash::{Away, Batch, Entry, EntryState, Renamed, TrashPlace, Unlisted};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -17,6 +17,8 @@ use crate::{
 /// A row of the page. The numbers are places in [`Listing`]'s data.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Row {
+    /// Why something that was moved is not here, above everything.
+    Unlisted { note: usize },
     /// A clean-up's time and folder.
     Heading { section: usize },
     /// Something the last restore left to explain, above the table.
@@ -63,6 +65,7 @@ struct Section {
 pub struct Listing {
     batches: Shared<Vec<Batch>>,
     sections: Vec<Section>,
+    pub unlisted: Vec<Note>,
     pub rows: Vec<Row>,
     /// Why files are still here, by where they are.
     reasons: HashMap<PathBuf, SharedString>,
@@ -81,7 +84,7 @@ pub struct File {
 
 impl Listing {
     /// `batches` and `returned` are both newest first.
-    pub fn new(batches: Shared<Vec<Batch>>, returned: &[Returned]) -> Self {
+    pub fn new(batches: Shared<Vec<Batch>>, returned: &[Returned], unlisted: &Unlisted) -> Self {
         let is_left = |entry: &&Entry| entry.state == EntryState::InTrash;
         let mut told: HashMap<&str, &Returned> =
             returned.iter().map(|r| (r.batch.as_str(), r)).collect();
@@ -110,7 +113,10 @@ impl Listing {
         }));
         sections.sort_by_key(|section| std::cmp::Reverse(section.when_ms));
 
-        let mut rows = Vec::new();
+        let unlisted = not_listed(unlisted);
+        let mut rows: Vec<_> = (0..unlisted.len())
+            .map(|note| Row::Unlisted { note })
+            .collect();
         for (section, data) in sections.iter().enumerate() {
             rows.push(Row::Heading { section });
             rows.extend((0..data.notes.len()).map(|note| Row::Note { section, note }));
@@ -141,6 +147,7 @@ impl Listing {
             reasons: stayed.map(|s| (s.trashed.clone(), s.why.clone())).collect(),
             batches,
             sections,
+            unlisted,
             rows,
         }
     }
@@ -149,20 +156,33 @@ impl Listing {
         self.rows.get(at)
     }
 
+    /// The file's row at `at`, or the nearest one: where the keyboard goes on
+    /// when the file that was there is back in its place.
+    pub fn file_near(&self, at: usize) -> Option<usize> {
+        let is_file = |row: &usize| matches!(self.rows.get(*row), Some(Row::File { .. }));
+        let before = (0..at.min(self.rows.len())).rev().find(is_file);
+        // The next one of the same clean-up is right there.
+        (is_file(&at).then_some(at))
+            .or(before)
+            .or_else(|| (at..self.rows.len()).find(is_file))
+    }
+
     /// What stays the same of a row when others come and go.
-    pub fn key(&self, at: usize) -> (u8, i64, Option<&Path>) {
+    pub fn key(&self, at: usize) -> (u8, i64, usize, Option<&Path>) {
         let when = |section: usize| self.sections[section].when_ms;
         match self.rows.get(at) {
-            Some(Row::Heading { section }) => (0, when(*section), None),
-            Some(Row::Note { section, note }) => (4 + (*note).min(200) as u8, when(*section), None),
-            Some(Row::Columns { section }) => (1, when(*section), None),
-            Some(Row::AllBack { section }) => (2, when(*section), None),
+            Some(Row::Heading { section }) => (0, when(*section), 0, None),
+            Some(Row::Columns { section }) => (1, when(*section), 0, None),
+            Some(Row::AllBack { section }) => (2, when(*section), 0, None),
             Some(Row::File { section, entry, .. }) => (
                 3,
                 when(*section),
+                0,
                 self.entry(*section, *entry).map(|e| e.trashed.as_path()),
             ),
-            None => (u8::MAX, 0, None),
+            Some(Row::Note { section, note }) => (4, when(*section), *note, None),
+            Some(Row::Unlisted { note }) => (5, 0, *note, None),
+            None => (6, 0, 0, None),
         }
     }
 
@@ -175,6 +195,10 @@ impl Listing {
             Some(Row::Note { section, note }) => Corners {
                 top: *note == 0,
                 bottom: note + 1 == self.sections[*section].notes.len(),
+            },
+            Some(Row::Unlisted { note }) => Corners {
+                top: *note == 0,
+                bottom: note + 1 == self.unlisted.len(),
             },
             _ => Corners {
                 top: true,
@@ -255,8 +279,7 @@ fn folder(path: &Path, root: &Path) -> String {
         return format::path(path);
     };
     match folder.strip_prefix(root) {
-        Ok(rel) if rel.as_os_str().is_empty() => format::name(root),
-        Ok(rel) => rel.display().to_string(),
+        Ok(rel) => format::inside(root, rel),
         Err(_) => format::path(folder),
     }
 }
@@ -313,6 +336,37 @@ fn notes(returned: &Returned, left: &HashSet<&PathBuf>) -> Vec<Note> {
     back.chain(missed.map(missing)).collect()
 }
 
+/// What was moved and is not on the page: records that cannot be read, and
+/// folders that are not there.
+fn not_listed(unlisted: &Unlisted) -> Vec<Note> {
+    let unreadable = match &unlisted.unreadable[..] {
+        [] => None,
+        [one] => Some(format!(
+            "The record of some moved files can’t be read, so they are not listed here. Dupe leaves them in their trash folder. The record is {}.",
+            format::path(one)
+        )),
+        many => Some(format!(
+            "{} records of moved files can’t be read, so those files are not listed here. Dupe leaves them in their trash folders. The records are in {}.",
+            format::count(many.len()),
+            format::path(many[0].parent().unwrap_or(&many[0]))
+        )),
+    };
+    let unreadable = unreadable.map(|text| Note {
+        text,
+        show: unlisted.unreadable.first().cloned(),
+    });
+    let away = unlisted.away.iter().map(|Away { folder, files }| Note {
+        text: format!(
+            "{} {} not listed, because {} isn’t there now. Connect its drive, or put the folder back.",
+            format::plural(*files, "moved file"),
+            if *files == 1 { "is" } else { "are" },
+            format::path(folder)
+        ),
+        show: None,
+    });
+    unreadable.into_iter().chain(away).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,7 +407,7 @@ mod tests {
     }
 
     fn listing(batches: Vec<Batch>, returned: &[Returned]) -> Listing {
-        Listing::new(Shared::new(batches), returned)
+        Listing::new(Shared::new(batches), returned, &Unlisted::default())
     }
 
     use EntryState::{InTrash, Restored};
@@ -490,5 +544,74 @@ mod tests {
         assert_eq!(list.rows[2], Row::Heading { section: 1 });
         assert_eq!(list.when_ms(0), 20);
         assert_eq!(list.from(0), "from /p");
+    }
+
+    #[test]
+    fn the_keyboard_goes_on_at_the_nearest_file() {
+        let entries = |names: &[&str]| names.iter().map(|n| entry(n, "e.jpg", InTrash)).collect();
+        let list = listing(
+            vec![
+                batch("2", 2, entries(&["a.jpg", "b.jpg"])),
+                batch("1", 1, entries(&["c.jpg"])),
+            ],
+            &[],
+        );
+        // Heading, columns, a, b, heading, columns, c.
+        let near = [2, 3, 4, 5, 6, 7, 0].map(|at| list.file_near(at).unwrap());
+        assert_eq!(near, [2, 3, 3, 3, 6, 6, 2]);
+        assert_eq!(listing(Vec::new(), &[]).file_near(3), None);
+    }
+
+    #[test]
+    fn every_row_has_a_key_of_its_own() {
+        let mut half = returned("1", 1);
+        half.elsewhere = (0..300)
+            .map(|n| Renamed {
+                from: format!("/p/{n}.jpg").into(),
+                to: format!("/p/{n} (restored).jpg").into(),
+            })
+            .collect();
+        let list = listing(Vec::new(), &[half]);
+        let keys: HashSet<_> = (0..list.rows.len()).map(|at| list.key(at)).collect();
+        assert_eq!(keys.len(), 301);
+    }
+
+    #[test]
+    fn what_cannot_be_listed_is_told_first() {
+        let unlisted = Unlisted {
+            unreadable: vec!["/data/1-7.json".into()],
+            away: vec![
+                Away {
+                    folder: "/stick/photos".into(),
+                    files: 1,
+                },
+                Away {
+                    folder: "/old".into(),
+                    files: 1200,
+                },
+            ],
+        };
+        let batches = vec![batch("1", 1, vec![entry("c.jpg", "e.jpg", InTrash)])];
+        let list = Listing::new(Shared::new(batches), &[], &unlisted);
+        assert_eq!(list.rows[2], Row::Unlisted { note: 2 });
+        assert_eq!(list.rows[3], Row::Heading { section: 0 });
+        assert!(list.corners(0).top && !list.corners(0).bottom);
+        assert!(!list.corners(2).top && list.corners(2).bottom);
+        let said: Vec<_> = list.unlisted.iter().map(|note| &*note.text).collect();
+        assert_eq!(
+            said,
+            [
+                "The record of some moved files can’t be read, so they are not listed here. Dupe leaves them in their trash folder. The record is /data/1-7.json.",
+                "1 moved file is not listed, because /stick/photos isn’t there now. Connect its drive, or put the folder back.",
+                "1,200 moved files are not listed, because /old isn’t there now. Connect its drive, or put the folder back.",
+            ]
+        );
+        let two = Unlisted {
+            unreadable: vec!["/data/1-7.json".into(), "/data/2-9.json".into()],
+            away: Vec::new(),
+        };
+        let list = Listing::new(Shared::default(), &[], &two);
+        assert_eq!(list.rows.len(), 1);
+        assert!(list.unlisted[0].text.ends_with("The records are in /data."));
     }
 }

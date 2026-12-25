@@ -4,8 +4,8 @@
 //! `moved` (the review after its files moved), `stuck` (some of them could
 //! not), `thousands` (of groups), `none` (no duplicates), `compare`, `trash` or
 //! `gallery`; add `,dark` or `,light` for an appearance, `,large` or `,200%`
-//! for a text size, `,no-ffmpeg` for a computer without it, and `,many` for a
-//! scan of 100,000 files.
+//! for a text size, `,no-ffmpeg` for a computer without it, `,many` for a scan
+//! of 100,000 files, and `,unlisted` for moved files that cannot be shown.
 //!
 //! [`DemoEngine`] answers in place of `dupe_core` and never touches a file.
 //! What it decides is a stand-in, good enough for the sample groups only.
@@ -25,8 +25,8 @@ use dupe_core::{
     session::{GroupPreview, Progress, ScanError, Snapshot, Stage},
     settings::FolderSettings,
     trash::{
-        Batch, Entry, EntryState, MoveRequest, NameProblem, PlaceProblem, RenameRequest, Renamed,
-        Report, TrashPlace, Trouble,
+        Away, Batch, Entry, EntryState, MoveRequest, NameProblem, PlaceProblem, RenameRequest,
+        Renamed, Report, TrashPlace, Trouble, Unlisted,
     },
 };
 use nsh_core::prelude::*;
@@ -43,6 +43,7 @@ pub struct Demo {
     text: Option<f32>,
     no_ffmpeg: bool,
     many: bool,
+    unlisted: bool,
 }
 
 /// The demo asked for in the environment, if any.
@@ -54,6 +55,7 @@ pub fn requested() -> Option<Demo> {
         text: None,
         no_ffmpeg: false,
         many: false,
+        unlisted: false,
     };
     for word in asked.split(',').map(str::trim) {
         match word {
@@ -62,6 +64,7 @@ pub fn requested() -> Option<Demo> {
             "large" => demo.text = Some(1.5),
             "no-ffmpeg" => demo.no_ffmpeg = true,
             "many" => demo.many = true,
+            "unlisted" => demo.unlisted = true,
             "" => {}
             size if size.ends_with('%') => {
                 demo.text = size
@@ -82,6 +85,7 @@ impl Demo {
             no_ffmpeg: self.no_ffmpeg,
             many: self.many,
             stuck: self.page == "stuck",
+            unlisted: self.unlisted,
             ..DemoEngine::new(self.page == "trash")
         })
     }
@@ -573,6 +577,8 @@ pub struct DemoEngine {
     many: bool,
     /// Some files do not move at the first try.
     stuck: bool,
+    /// Not everything that was moved can be listed.
+    unlisted: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -588,6 +594,7 @@ impl DemoEngine {
             no_ffmpeg: false,
             many: false,
             stuck: false,
+            unlisted: false,
         };
         if moved {
             let report = report();
@@ -880,6 +887,15 @@ impl Engine for DemoEngine {
         Vec::new()
     }
 
+    /// The sample's folders are albums; any other one is really looked at.
+    fn hidden_photos(&self, root: &Path, place: &TrashPlace) -> Option<PathBuf> {
+        let albums = ["Camera Roll", "Iceland 2023", "Exports", "Drone"];
+        match place {
+            TrashPlace::InScanned { name } if albums.contains(&&**name) => Some(root.join(name)),
+            _ => None,
+        }
+    }
+
     fn execute(
         &self,
         root: &Path,
@@ -912,6 +928,27 @@ impl Engine for DemoEngine {
 
     fn batches(&self) -> Vec<Batch> {
         lock(&self.batches).clone()
+    }
+
+    fn unlisted(&self) -> Unlisted {
+        if !self.unlisted {
+            return Unlisted::default();
+        }
+        let away = |folder: &str, files| Away {
+            folder: root().join(folder),
+            files,
+        };
+        Unlisted {
+            unreadable: vec![root().join("1735000000000-7.json")],
+            away: vec![away("Old laptop", 214), away("Scans", 1)],
+        }
+    }
+
+    fn last_copies(&self) -> Vec<PathBuf> {
+        let batches = lock(&self.batches);
+        let entries = batches.iter().flat_map(|b| &b.entries);
+        let alone = entries.filter(|e| self.unlisted && e.kept.ends_with("clip_0031.mov"));
+        alone.map(|e| e.trashed.clone()).collect()
     }
 
     fn restore(&self, batch: &str, trashed: &[PathBuf]) -> io::Result<Report> {

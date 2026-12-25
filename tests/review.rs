@@ -3,6 +3,7 @@
 use std::{
     path::Path,
     sync::{Mutex, PoisonError},
+    time::Duration,
 };
 
 use dupe::format;
@@ -228,9 +229,11 @@ fn a_file_that_did_not_move_says_so_and_can_be_found_and_tried_again() {
     let mut app = open("stuck", 1440.0, 1000.0);
     app.wait_for("Not moved. Another program has it open. Close it there and try again.")
         .unwrap();
-    assert!(app.shows("8 files moved, 2 stayed where they are. Their frames say why."));
+    assert!(
+        app.shows("8 files moved, 2 stayed where they are. The reasons are under their pictures.")
+    );
     app.press("Show 2 not moved").unwrap();
-    app.wait_for("Not moved. It changed since the scan. Scan again to include it.")
+    app.wait_for("Not moved. It changed or went away in the meantime.")
         .unwrap();
     assert_eq!(count(&app, r"label:/^Compare the copies of/"), 2);
     app.press("Move 2 files").unwrap();
@@ -399,4 +402,42 @@ fn similar_shots_say_why_the_rules_do_not_decide() {
     app.press("Undo your pick for IMG_4410-0008 (1).HEIC")
         .unwrap();
     app.wait_for("role:button[Needs your pick 1,177]").unwrap();
+}
+
+#[test]
+fn a_popover_opened_with_the_keyboard_has_it() {
+    let mut app = review();
+    focus(&mut app, "tab", "Choose preferred folders");
+    app.press_key("space").unwrap();
+    app.wait_for("Folders with duplicates").unwrap();
+    // The first one's way up is out: it is at the top.
+    app.press_key("tab").unwrap();
+    assert!(is_focused(&app, "Move Camera Roll down"));
+    app.press_key("tab").unwrap();
+    // The next folder's button is under the finger, and then the one before.
+    for next in ["Iceland 2023", "Drone"] {
+        app.press_key("space").unwrap();
+        app.wait(Duration::from_millis(50)).unwrap();
+        assert!(is_focused(&app, &format!("Remove {next}")), "{next}");
+    }
+    focus(&mut app, "tab", "label:/^Prefer Downloads/");
+    app.press_key("space").unwrap();
+    app.wait(Duration::from_millis(50)).unwrap();
+    assert!(is_focused(&app, "label:/^Prefer Exports/"));
+    app.press_key("escape").unwrap();
+    app.wait(Duration::from_millis(500)).unwrap();
+    assert!(is_focused(&app, "Choose preferred folders"));
+}
+
+#[test]
+fn the_keyboard_goes_on_where_a_comparison_was_opened() {
+    let mut app = review();
+    focus(&mut app, "tab", "Compare the copies of DSC_0871.jpg");
+    app.press_key("space").unwrap();
+    app.wait_for("2 of 8").unwrap();
+    app.press_key("n").unwrap();
+    app.wait_for("3 of 8").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for("Move 10 files").unwrap();
+    assert!(is_focused(&app, "Compare the copies of DSC_0192.jpg"));
 }

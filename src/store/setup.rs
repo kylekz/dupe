@@ -80,7 +80,10 @@ impl Store {
     /// What was dropped on the window: a folder, or a file in one.
     pub fn dropped(&self, uris: &[String]) {
         let Some(path) = uris.iter().find_map(|u| nsh_core::access::file_url_path(u)) else {
-            self.say("That is not a folder on this computer or its network. Drop one from File Explorer.");
+            self.say(format!(
+                "That is not a folder on this computer or its network. Drop one from {}.",
+                format::FILE_MANAGER
+            ));
             return;
         };
         let this = *self;

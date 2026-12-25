@@ -218,3 +218,16 @@ pub(super) fn made(records: &[Record]) -> HashSet<String> {
         .flat_map(|record| record.made.clone())
         .collect()
 }
+
+/// A file of each folder that `records` moved files to, there or not.
+pub(super) fn one_file_per_folder(records: &[Record]) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    (records.iter().flat_map(|record| &record.entries))
+        .filter(|item| {
+            item.trashed
+                .parent()
+                .is_some_and(|folder| seen.insert(folder))
+        })
+        .map(|item| item.trashed.clone())
+        .collect()
+}

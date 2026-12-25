@@ -85,7 +85,8 @@ pub(super) fn crash_everywhere(drive: &Path, hook: fn(&str) -> io::Result<()>) {
         }
         assert_eq!(contents(&world), before);
         assert!(world.path("photo.jpg").exists() && world.path("2024/photo.jpg").exists());
-        assert!(!world.path("!trash/2024").exists() || finished.is_none());
+        assert!(!world.path("!trash/2024").exists(), "after step {steps}");
+        assert!(world.path("!trash/photo.jpg").exists());
         if finished.is_some() {
             break;
         }
@@ -193,6 +194,8 @@ fn a_crash_at_any_step_of_a_restore() {
             for name in ["photo.jpg", "photo (1).jpg", "2024/photo.jpg"] {
                 assert!(world.path(name).exists(), "{name} after step {steps}");
             }
+            world.journal();
+            assert!(!world.path("!trash/2024").exists(), "after step {steps}");
             if finished.is_some() {
                 break;
             }

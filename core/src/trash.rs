@@ -315,10 +315,17 @@ impl Journal {
     /// Clears up after a run that was cut short. Only call this with the lock.
     fn settle(&self) {
         disk::Mover::new(&self.dir).settle();
-        for mut record in record::load_all(&self.dir) {
+        let mut records = record::load_all(&self.dir);
+        // Before the records forget the files that did not get there.
+        let folders = record::one_file_per_folder(&records);
+        for record in &mut records {
             if record.settle() {
                 let _ = record.write(&self.dir);
             }
+        }
+        let made = record::made(&records);
+        for file in folders {
+            disk::remove_empty_folders(&file, &made);
         }
     }
 

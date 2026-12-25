@@ -340,7 +340,12 @@ pub(crate) fn matching_frames(
         .zip(b)
         .filter_map(|(a, b)| {
             let frame = a.get(a.len() / 2)?;
-            let nearest = b.iter().min_by_key(|other| distance(frame, other))?;
+            // By the place that differs most: one codec makes every frame a little darker, and
+            // that adds up to more than a small thing somewhere else.
+            let nearest = b.iter().min_by_key(|other| {
+                let gray = frame.gray.iter().zip(&other.gray);
+                gray.map(|(&a, &b)| a.abs_diff(b)).max()
+            })?;
             Some((frame.clone(), nearest.clone()))
         })
         .unzip()

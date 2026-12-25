@@ -183,6 +183,28 @@ fn a_file_cut_short_is_unreadable() {
     }
 }
 
+/// A file of 300 kB with 1,500 scans took a minute, and a larger one could take days.
+#[test]
+fn a_jpeg_of_countless_scans_is_left_to_its_bytes() {
+    let folder = Folder::new();
+    let bytes = jpeg(&picture());
+    let start = bytes.windows(2).rposition(|two| two == [0xFF, 0xDA]);
+    let scan = &bytes[start.expect("a JPEG has a scan")..bytes.len() - 2];
+    let mut many = bytes[..bytes.len() - 2].to_vec();
+    (0..200).for_each(|_| many.extend(scan));
+    many.extend([0xFF, 0xD9]);
+    let look = folder.look("many.jpg", &many);
+    assert!(
+        matches!(look, Err(FingerprintError::Unsupported)),
+        "{look:?}"
+    );
+
+    // A phone's moving photo has a film behind its picture, with any bytes in it.
+    let mut moving = bytes.clone();
+    (0..500).for_each(|_| moving.extend(scan));
+    assert!(folder.look("moving.jpg", &moving).is_ok());
+}
+
 /// Bytes flipped anywhere give an error or some picture, never a crash.
 #[test]
 fn damaged_files_do_no_harm() {

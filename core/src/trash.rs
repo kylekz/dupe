@@ -387,15 +387,9 @@ impl Journal {
             .write(true)
             .open(self.dir.join("lock"))?;
         Ok(match file.try_lock() {
-            Ok(()) => Some(Lock {
-                file,
-                alone: true,
-            }),
+            Ok(()) => Some(Lock { file, alone: true }),
             Err(fs::TryLockError::WouldBlock) => None,
-            Err(fs::TryLockError::Error(_)) => Some(Lock {
-                file,
-                alone: false,
-            }),
+            Err(fs::TryLockError::Error(_)) => Some(Lock { file, alone: false }),
         })
     }
 

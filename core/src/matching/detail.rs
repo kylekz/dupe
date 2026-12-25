@@ -51,7 +51,6 @@ const BLOCKS: [(usize, f32, f32); 5] = [
 ];
 
 /// What is left between two pictures.
-#[derive(Debug, Default, Clone, Copy)]
 struct Difference {
     same_size: bool,
     /// How many pixels were compared, and how wide that is against the smaller picture.

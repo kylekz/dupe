@@ -327,8 +327,40 @@ fn catch<T>(work: impl FnOnce() -> Result<T, FingerprintError>) -> Result<T, Fin
     catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| Err(unreadable("decoder failed")))
 }
 
+/// Each scan of a progressive JPEG goes over the whole picture once more. Programs write
+/// about ten; a small file with thousands of them would take hours.
+const MOST_SCANS: usize = 100;
+
+/// How many scans a JPEG has.
+fn scans(bytes: &[u8]) -> usize {
+    let mut scans = 0;
+    // Behind the two bytes that every JPEG starts with.
+    let mut rest = bytes.get(2..).unwrap_or_default();
+    loop {
+        match rest {
+            [0xFF, 0xFF, ..] => rest = &rest[1..],
+            // The end of the picture, which a phone may have put a film behind.
+            [0xFF, 0xD9, ..] => return scans,
+            [0xFF, marker, high, low, ..] => {
+                let length = 2 + usize::from(u16::from_be_bytes([*high, *low]));
+                rest = rest.get(length..).unwrap_or_default();
+                if *marker == 0xDA {
+                    scans += 1;
+                    let is_next = |two: &[u8]| two[0] == 0xFF && !matches!(two[1], 0 | 0xD0..=0xD7);
+                    let next = rest.windows(2).position(is_next);
+                    rest = &rest[next.unwrap_or(rest.len())..];
+                }
+            }
+            _ => return scans,
+        }
+    }
+}
+
 fn jpeg(bytes: &[u8], side: u32, cancel: &Cancel) -> Result<Raster, FingerprintError> {
     use jpeg_decoder::{Decoder, Error, PixelFormat};
+    if scans(bytes) > MOST_SCANS {
+        return Err(FingerprintError::Unsupported);
+    }
     let mut decoder = Decoder::new(Stoppable {
         inner: Cursor::new(bytes),
         cancel: cancel.clone(),

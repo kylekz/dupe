@@ -10,8 +10,11 @@ use crate::{format, ui::*};
 
 /// The narrowest a copy's column gets before the table scrolls sideways.
 const COLUMN: f32 = 98.0;
+/// Room at the left of the columns for the winner's yellow, which reaches a
+/// little out of its cell.
+const BLEED: f32 = 8.0;
 /// The most of a name the head of a column shows, over its three lines.
-const NAME: usize = 42;
+const NAME: usize = 32;
 
 /// The table: rules stay at the left while many copies scroll sideways.
 pub fn table(shown: Shown) -> impl IntoElement {
@@ -49,14 +52,12 @@ fn labels(verdict: &Verdict) -> View {
         };
         let turn = row.turn.clone();
         line_of(view(), at == last)
-            .pr(px(8.0))
             .child(label)
             .when_some(turn, |v, turn| v.tooltip(hint(move || turn.clone())))
     });
     view()
         .flex_none()
-        .basis(relative(0.25))
-        .min_w(px(100.0))
+        .w(move || px(96.0 * font_scale().max(1.0)))
         .accessibility_elements_hidden(true)
         .child(
             view()
@@ -71,11 +72,14 @@ fn labels(verdict: &Verdict) -> View {
 }
 
 fn columns(shown: Shown, facts: &Facts, verdict: &Verdict) -> impl IntoElement {
-    let copies = facts.items.len();
+    let copies = facts.items.len() as f32;
+    let narrowest = move || copies * COLUMN * font_scale().max(1.0) + BLEED;
+    let room = signal(0.0);
     let last = verdict.rows.len().saturating_sub(1);
     let head = view()
         .flex_row()
         .items_end()
+        .pl(px(BLEED))
         .border_b_1()
         .border_color(line)
         .role(AccessibilityRole::Row)
@@ -83,6 +87,7 @@ fn columns(shown: Shown, facts: &Facts, verdict: &Verdict) -> impl IntoElement {
     let rows = verdict.rows.iter().enumerate().map(|(at, row)| {
         line_of(view(), at == last)
             .flex_row()
+            .pl(px(BLEED))
             .accessible(true)
             .role(AccessibilityRole::Row)
             .label(spoken(row, facts))
@@ -98,10 +103,10 @@ fn columns(shown: Shown, facts: &Facts, verdict: &Verdict) -> impl IntoElement {
         .bounces(false)
         .flex_1()
         .min_w(px(0.0))
+        .on_layout(move |frame: &Bounds<Points>| room.set(frame.size.width.0))
         .child(
             view()
-                .flex_grow(1.0)
-                .min_w(px(copies as f32 * COLUMN))
+                .w(move || px(room.get().max(narrowest())))
                 .child(head)
                 .children(rows),
         )
@@ -126,7 +131,7 @@ fn column() -> View {
 }
 
 fn cell(shown: Shown, cell: &Cell, item: &Item) -> View {
-    let value = text(cell.text.clone()).number_of_lines(1u32);
+    let value = text(cell.text.clone()).number_of_lines(1u32).max_w_full();
     let id = item.id;
     // Yellow is for what is kept: not when the user keeps another copy.
     let is_kept = move || {
@@ -139,6 +144,7 @@ fn cell(shown: Shown, cell: &Cell, item: &Item) -> View {
         Weight::Plain => value.into_element(),
         Weight::Best => value.semibold().into_element(),
         Weight::Winner => view()
+            .max_w_full()
             .px(px(6.0))
             .py(px(2.0))
             .mx(px(-6.0))

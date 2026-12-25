@@ -34,6 +34,7 @@ use crate::store::{Engine, Page, Store};
 pub struct Demo {
     page: String,
     appearance: Option<Appearance>,
+    text: Option<f32>,
 }
 
 /// The demo asked for in the environment, if any.
@@ -42,12 +43,20 @@ pub fn requested() -> Option<Demo> {
     let mut demo = Demo {
         page: "review".into(),
         appearance: None,
+        text: None,
     };
     for word in asked.split(',').map(str::trim) {
         match word {
             "dark" => demo.appearance = Some(Appearance::Dark),
             "light" => demo.appearance = Some(Appearance::Light),
             "" => {}
+            size if size.ends_with('%') => {
+                demo.text = size
+                    .trim_end_matches('%')
+                    .parse()
+                    .ok()
+                    .map(|n: f32| n / 100.0);
+            }
             page => demo.page = page.to_owned(),
         }
     }
@@ -64,6 +73,9 @@ impl Demo {
         if let Some(appearance) = self.appearance {
             set_color_scheme(appearance);
         }
+        if self.text.is_some() {
+            set_font_scale(self.text);
+        }
         match self.page.as_str() {
             "start" => {}
             "scanning" => store.pose_scan(half_way(), 110),
@@ -74,6 +86,10 @@ impl Demo {
             page => {
                 store.show(report());
                 match page {
+                    "crowd" => {
+                        store.show(crowd());
+                        store.go(Page::Compare(0));
+                    }
                     "compare" => store.go(Page::Compare(0)),
                     "trash" => store.go(Page::Trash),
                     "moved" => {
@@ -298,6 +314,43 @@ fn report() -> ScanReport {
         scanned: 11_380,
         ..ScanReport::default()
     }
+}
+
+/// `DUPE_DEMO=crowd`: a comparison of thirty copies with long names, and one
+/// of similar shots after it.
+fn crowd() -> ScanReport {
+    let sample = report();
+    let mut crowd = ScanReport {
+        root: sample.root.clone(),
+        scanned: sample.scanned,
+        ..ScanReport::default()
+    };
+    let names = [
+        "IMG_4410 (1).HEIC",
+        "IMG_4410 from the hut above the valley, second morning, edited - Copy (3).jpg",
+        "IMG_4410_very_long_name_without_a_single_space_in_it_as_some_apps_write_them.jpg",
+        "IMG_4410.jpg",
+    ];
+    for at in 0..30 {
+        let mut file = sample.files[usize::from(at % names.len() != 0)].clone();
+        let name = names[at % names.len()];
+        file.rel = Path::new(["Camera Roll", "Backups/Old phone/DCIM", "Downloads"][at % 3])
+            .join(format!("{at:02}"))
+            .join(name);
+        file.path = crowd.root.join(&file.rel);
+        file.size += at as u64 * 90_000;
+        crowd.files.push(file);
+    }
+    crowd.groups.push(Group {
+        level: MatchLevel::Resaved,
+        files: (0..30).collect(),
+    });
+    crowd.files.extend(sample.files[3..5].iter().cloned());
+    crowd.groups.push(Group {
+        level: MatchLevel::Similar,
+        files: vec![30, 31],
+    });
+    crowd
 }
 
 /// The scan of the design's second screen.
@@ -622,7 +675,10 @@ impl Engine for DemoEngine {
 
     fn restore(&self, batch: &str, trashed: &[PathBuf]) -> io::Result<Report> {
         self.drop_entries(batch, trashed, true);
-        Ok(Report::default())
+        Ok(Report {
+            done: trashed.to_vec(),
+            ..Report::default()
+        })
     }
 
     fn forget(&self, batch: &str, trashed: &[PathBuf]) -> io::Result<()> {

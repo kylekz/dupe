@@ -61,6 +61,8 @@ pub fn keep(shown: Shown) -> impl IntoElement {
                     let id = *id;
                     let option = option(id);
                     row(radio()
+                        .items_center()
+                        .gap(px(12.0))
                         .label(read(option, |o| o.label.clone()))
                         .note(move || Some(read(option, |o| o.note.clone())()))
                         .checked(move || {
@@ -71,6 +73,8 @@ pub fn keep(shown: Shown) -> impl IntoElement {
                         .on_select(move || shown.keep(vec![id])))
                 }))
                 .child(row(radio()
+                    .items_center()
+                    .gap(px(12.0))
                     .label(facts::all_of(many))
                     .note("Nothing in this group moves")
                     .checked(move || kept.with(|kept| kept.len()) == many)
@@ -86,6 +90,8 @@ pub fn keep(shown: Shown) -> impl IntoElement {
                 let option = option(id);
                 let on = move || option.with(|o| o.as_ref().is_some_and(|o| o.kept));
                 row(checkbox()
+                    .self_stretch()
+                    .gap(px(12.0))
                     .label(read(option, |o| o.label.clone()))
                     .note(move || Some(read(option, |o| o.note.clone())()))
                     .checked(on)
@@ -132,7 +138,13 @@ pub fn keep(shown: Shown) -> impl IntoElement {
                     move || total() > 2 && !fixed.get(),
                     move || {
                         button()
-                            .label(move || if several.get() { "Keep one" } else { "Keep several" })
+                            .label(move || {
+                                if several.get() {
+                                    "Keep one"
+                                } else {
+                                    "Keep several"
+                                }
+                            })
                             .size(ButtonSize::XSmall)
                             .on_press(move || {
                                 if !several.get_untracked() {
@@ -150,11 +162,11 @@ pub fn keep(shown: Shown) -> impl IntoElement {
         )
         .child(when(move || several.get(), some).otherwise(one))
         .child(
-            view()
-                .border_t_1()
-                .border_color(line)
-                .pt(px(12.0))
-                .child(text(move || footnote(shown, total())).type_small().text_color(muted)),
+            view().border_t_1().border_color(line).pt(px(12.0)).child(
+                text(move || footnote(shown, total()))
+                    .type_small()
+                    .text_color(muted),
+            ),
         )
 }
 
@@ -182,12 +194,14 @@ fn footnote(shown: Shown, copies: usize) -> SharedString {
         return "The other copies are in the trash folder. Restore them there to choose again."
             .into();
     }
-    format!(
-        "On the keyboard, 1 to {} keep one copy and 0 keeps {}. N and P go to the next and the previous group, Z zooms.",
-        copies.min(9),
-        facts::all_of(copies).to_lowercase(),
-    )
-    .into()
+    let numbers = if copies == 2 {
+        "1 and 2".into()
+    } else {
+        format!("1 to {}", copies.min(9))
+    };
+    let all = facts::all_of(copies).to_lowercase();
+    format!("Keys: {numbers} keep one copy, 0 keeps {all}, N and P change the group, Z zooms.")
+        .into()
 }
 
 fn options(shown: Shown) -> Rc<[Choice]> {
@@ -211,7 +225,12 @@ fn options(shown: Shown) -> Rc<[Choice]> {
             notes.push("Picked by your rules".into());
         } else {
             let difference = measure.filter(|other| *other != item.id).and_then(|other| {
-                store.report(|r| Some(facts::difference(r.files.get(item.id)?, r.files.get(other)?)))?
+                store.report(|r| {
+                    Some(facts::difference(
+                        r.files.get(item.id)?,
+                        r.files.get(other)?,
+                    ))
+                })?
             });
             notes.extend(difference.filter(|text| !text.is_empty()));
         }

@@ -616,7 +616,11 @@ mod tests {
     fn a_rule_can_narrow_without_deciding() {
         let report = report(vec![(
             MatchLevel::Resaved,
-            vec![photo("a.jpg"), photo("b.jpg"), file("c.jpg", (40, 30), 1, 20240817, true)],
+            vec![
+                photo("a.jpg"),
+                photo("b.jpg"),
+                file("c.jpg", (40, 30), 1, 20240817, true),
+            ],
         )]);
         let steps = steps(&report, &report.groups[0], &rules(&[Rule::Resolution]));
         assert_eq!(steps[0].turn, Turn::Narrowed);

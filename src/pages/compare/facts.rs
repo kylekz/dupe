@@ -64,14 +64,14 @@ pub struct Facts {
 }
 
 impl Facts {
-    pub fn of(report: &ScanReport, id: GroupId) -> Option<Self> {
+    pub fn of(report: &ScanReport, id: GroupId, rules: &RuleSet) -> Option<Self> {
         let group = report.groups.get(id)?;
-        let files = files(report, group)?;
+        let (ids, files) = files(report, group, rules)?;
         let names: Vec<String> = files.iter().map(|f| f.name()).collect();
         let items = files
             .iter()
             .zip(&names)
-            .zip(&group.files)
+            .zip(&ids)
             .map(|((file, name), &id)| {
                 let same = |other: &&String| other.to_lowercase() == name.to_lowercase();
                 Item {
@@ -93,13 +93,17 @@ impl Facts {
             (MatchLevel::Resaved, MediaKind::Video) => "Same video",
             (MatchLevel::Similar, _) => "Similar shots",
         };
-        // The shortest name is the one without a copy mark.
-        let shortest = files.iter().filter_map(|f| f.rel.file_stem());
-        let title = shortest.min_by_key(|name| name.len())?;
+        let many = match group.level {
+            MatchLevel::Similar => "files",
+            _ => "copies",
+        };
+        let first = names.first()?;
+        let siblings: Vec<&str> = names.iter().map(String::as_str).collect();
+        let title = names::without_copy_mark(first, &siblings).unwrap_or(first.clone());
         Some(Self {
             group: id,
-            title: title.to_string_lossy().into_owned().into(),
-            what: format!("{what}, {} copies", format::count(files.len())).into(),
+            title: stem(&title).to_owned().into(),
+            what: format!("{what}, {} {many}", format::count(files.len())).into(),
             items,
         })
     }
@@ -109,8 +113,29 @@ impl Facts {
     }
 }
 
-fn files<'a>(report: &'a ScanReport, group: &Group) -> Option<Vec<&'a MediaFile>> {
-    group.files.iter().map(|id| report.files.get(*id)).collect()
+/// The copies in the order the page has them: the report's, but with many the
+/// one the rules keep comes first, so it is in view beside any other.
+fn files<'a>(
+    report: &'a ScanReport,
+    group: &Group,
+    rules: &RuleSet,
+) -> Option<(Vec<FileId>, Vec<&'a MediaFile>)> {
+    let mut ids = group.files.clone();
+    if ids.len() > 3
+        && let Some(choice) = choice(report, group, rules)
+    {
+        ids.sort_by_key(|id| *id != choice);
+    }
+    let files: Option<Vec<_>> = ids.iter().map(|id| report.files.get(*id)).collect();
+    Some((ids, files?))
+}
+
+/// What the rules would keep, whatever the user picked.
+fn choice(report: &ScanReport, group: &Group, rules: &RuleSet) -> Option<FileId> {
+    match decide(report, group, rules, None) {
+        Outcome::Keep { files, .. } => files.first().copied(),
+        Outcome::Undecided => None,
+    }
 }
 
 /// The folder of `file`, `Pictures` for one at the top of the scanned folder.
@@ -176,7 +201,7 @@ pub struct Verdict {
 impl Verdict {
     pub fn of(report: &ScanReport, id: GroupId, rules: &RuleSet) -> Option<Self> {
         let group = report.groups.get(id)?;
-        let files = files(report, group)?;
+        let (ids, files) = files(report, group, rules)?;
         let steps = steps(report, group, rules);
         let names: Vec<String> = files.iter().map(|f| f.name()).collect();
         let decided = steps.iter().position(|step| step.turn == Turn::Decided);
@@ -188,7 +213,7 @@ impl Verdict {
                 let tie = step.best.len() == group.files.len();
                 let cells = files
                     .iter()
-                    .zip(&group.files)
+                    .zip(&ids)
                     .map(|(file, id)| {
                         let text = value(step.rule, file, &files, &names, rules);
                         // What is not known neither wins nor loses.
@@ -230,12 +255,8 @@ impl Verdict {
         if !rules.order.contains(&Rule::Older) {
             rows.push(fact("Date", &date));
         }
-        let choice = match decide(report, group, rules, None) {
-            Outcome::Keep { files, .. } => files.first().copied(),
-            Outcome::Undecided => None,
-        };
         Some(Self {
-            choice,
+            choice: choice(report, group, rules),
             explained: explained(group, &files, &steps, decided, bold).into(),
             rows,
         })
@@ -348,13 +369,17 @@ fn notes(info: &MediaInfo) -> u8 {
 fn mark(name: &str, siblings: &[String]) -> Option<String> {
     let siblings: Vec<&str> = siblings.iter().map(String::as_str).collect();
     let plain = names::without_copy_mark(name, &siblings)?;
-    let stem = |name: &str| match name.rsplit_once('.') {
-        Some((stem, _)) if !stem.is_empty() => stem.to_owned(),
-        _ => name.to_owned(),
-    };
-    let (stem, plain) = (stem(name), stem(&plain));
-    let mark = stem.strip_prefix(&plain).unwrap_or(&stem);
+    let stem = stem(name);
+    let mark = stem.strip_prefix(self::stem(&plain)).unwrap_or(stem);
     Some(mark.trim().to_owned())
+}
+
+/// A file's name without its extension.
+fn stem(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem,
+        _ => name,
+    }
 }
 
 /// What `step` did, for a hint.
@@ -448,7 +473,11 @@ pub fn heading(by: Option<DecidedBy>, kept: usize, total: usize, overruled: bool
             n => format!("Keeping all {}", format::count(n)),
         },
         Some(DecidedBy::You) if kept > 1 => {
-            format!("Keeping {} of {}", format::count(kept), format::count(total))
+            format!(
+                "Keeping {} of {}",
+                format::count(kept),
+                format::count(total)
+            )
         }
         Some(DecidedBy::You) if overruled => "Your pick overrules the rules".into(),
         Some(DecidedBy::You) => "Kept by your pick".into(),
@@ -499,7 +528,11 @@ pub fn difference(file: &MediaFile, other: &MediaFile) -> String {
     }
     let mut text = parts.join(", ");
     if text.is_empty() && file.format != other.format {
-        text = format!("{} instead of {}", file.format.label(), other.format.label());
+        text = format!(
+            "{} instead of {}",
+            file.format.label(),
+            other.format.label()
+        );
     }
     match text.char_indices().nth(1) {
         Some((end, _)) => format!("{}{}", text[..end].to_uppercase(), &text[end..]),
@@ -582,25 +615,49 @@ mod tests {
             .collect();
         use Weight::{Best, Plain, Quiet, Winner};
         let row = |label: &str, cells: [(&str, Weight); 3]| {
-            (label.to_owned(), cells.map(|(t, w)| (t.to_owned(), w)).to_vec())
+            (
+                label.to_owned(),
+                cells.map(|(t, w)| (t.to_owned(), w)).to_vec(),
+            )
         };
         assert_eq!(
             shown,
             [
                 row(
                     "1. Resolution",
-                    [("4032 × 3024", Winner), ("2048 × 1536", Plain), ("2048 × 1536", Plain)]
+                    [
+                        ("4032 × 3024", Winner),
+                        ("2048 × 1536", Plain),
+                        ("2048 × 1536", Plain)
+                    ]
                 ),
-                row("2. Format", [("HEIC", Best), ("JPEG", Quiet), ("JPEG", Quiet)]),
-                row("3. File size", [("2.9 MB", Quiet), ("1.1 MB", Quiet), ("1.1 MB", Quiet)]),
-                row("4. Metadata", [("Intact", Best), ("Stripped", Quiet), ("Stripped", Quiet)]),
+                row(
+                    "2. Format",
+                    [("HEIC", Best), ("JPEG", Quiet), ("JPEG", Quiet)]
+                ),
+                row(
+                    "3. File size",
+                    [("2.9 MB", Quiet), ("1.1 MB", Quiet), ("1.1 MB", Quiet)]
+                ),
+                row(
+                    "4. Metadata",
+                    [("Intact", Best), ("Stripped", Quiet), ("Stripped", Quiet)]
+                ),
                 row(
                     "5. Filename",
-                    [("Has “(1)”", Quiet), ("Clean", Best), ("Has “- Copy”", Quiet)]
+                    [
+                        ("Has “(1)”", Quiet),
+                        ("Clean", Best),
+                        ("Has “- Copy”", Quiet)
+                    ]
                 ),
                 row(
                     "Folder",
-                    [("Camera Roll", Quiet), ("Downloads", Quiet), ("Downloads", Quiet)]
+                    [
+                        ("Camera Roll", Quiet),
+                        ("Downloads", Quiet),
+                        ("Downloads", Quiet)
+                    ]
                 ),
                 row("Date", [("17 Aug 2024", Quiet); 3]),
             ]
@@ -626,7 +683,10 @@ mod tests {
             &*verdict.explained,
             "Your rules don’t settle this one, so nothing moves until you pick."
         );
-        let facts = Facts::of(&tie, 0).unwrap();
+        let facts = Facts::of(&design(), 0, &RuleSet::default()).unwrap();
+        assert_eq!(&*facts.title, "IMG_4410");
+        assert_eq!(&*facts.what, "Same picture, 3 copies");
+        let facts = Facts::of(&tie, 0, &RuleSet::default()).unwrap();
         assert_eq!(facts.items[0].full_name(), "a.jpg in Iceland");
         assert_eq!(facts.items[1].measures(), "400 × 300, p");
 
@@ -678,6 +738,27 @@ mod tests {
     }
 
     #[test]
+    fn with_many_copies_the_rules_choice_comes_first() {
+        let sized = |name: &str, w| file(name, (w, 100), 10, true);
+        let mut files = vec![
+            sized("a.jpg", 100),
+            sized("b.jpg", 200),
+            sized("c.jpg", 300),
+        ];
+        let ids = |report: &ScanReport| -> Vec<FileId> {
+            let facts = Facts::of(report, 0, &RuleSet::default()).unwrap();
+            facts.items.iter().map(|item| item.id).collect()
+        };
+        assert_eq!(ids(&report(MatchLevel::Resaved, files.clone())), [0, 1, 2]);
+        files.push(sized("d.jpg", 400));
+        let report = report(MatchLevel::Resaved, files);
+        assert_eq!(ids(&report), [3, 0, 1, 2]);
+        let verdict = Verdict::of(&report, 0, &RuleSet::default()).unwrap();
+        assert_eq!(&*verdict.rows[0].cells[0].text, "400 × 100");
+        assert_eq!(verdict.rows[0].cells[0].weight, Weight::Winner);
+    }
+
+    #[test]
     fn differences_in_a_few_words() {
         let best = file("a.heic", (4032, 3024), 2970, true);
         let of = |file: MediaFile| difference(&file, &best);
@@ -685,7 +766,10 @@ mod tests {
             of(file("a.jpg", (2048, 1536), 1126, false)),
             "Half the resolution, metadata stripped"
         );
-        assert_eq!(of(file("a.jpg", (4032, 3024), 9000, true)), "JPEG instead of HEIC");
+        assert_eq!(
+            of(file("a.jpg", (4032, 3024), 9000, true)),
+            "JPEG instead of HEIC"
+        );
         assert_eq!(of(file("b.heic", (4032, 3024), 900, true)), "Smaller file");
         assert_eq!(of(best.clone()), "");
         let mut dated = file("a.png", (4032, 3024), 9000, false);

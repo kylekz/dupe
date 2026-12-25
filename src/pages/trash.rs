@@ -19,6 +19,8 @@ use crate::{
 const TABLE_WIDTH: f32 = 1160.0;
 /// The shares of the table's columns: file, came from, kept instead, size, put back.
 const COLUMNS: [f32; 5] = [0.34, 0.17, 0.25, 0.11, 0.13];
+/// The same with large text, where names can be cut and a size cannot.
+const LARGE_COLUMNS: [f32; 5] = [0.3, 0.16, 0.22, 0.14, 0.18];
 
 /// The system's own words for showing a folder.
 const SHOW: &str = if cfg!(windows) {
@@ -48,9 +50,7 @@ pub fn Trash() -> impl IntoElement {
             .map(|e| e.size);
         sizes.fold((0, 0), |(files, bytes), size| (files + 1, bytes + size))
     });
-    let idle = move || {
-        left.get().0 > 0 && store.restoring().is_none() && store.moving().is_none()
-    };
+    let idle = move || left.get().0 > 0 && store.restoring().is_none() && store.moving().is_none();
     page(
         header(store),
         files(store),
@@ -145,8 +145,7 @@ fn header(store: Store) -> impl IntoElement {
 
 /// Every clean-up in one list.
 fn files(store: Store) -> impl IntoElement {
-    let listing =
-        computed(move || Rc::new(Listing::new(store.batches(), &store.returned())));
+    let listing = computed(move || Rc::new(Listing::new(store.batches(), &store.returned())));
     let count = computed(move || listing.with(|l| l.rows.len()));
     when(
         move || count.get() > 0,
@@ -193,28 +192,31 @@ fn hash(value: &impl std::hash::Hash) -> u64 {
 /// each reads what it shows by its place.
 fn row(store: Store, listing: Memo<Rc<Listing>>, at: Position) -> impl IntoElement {
     let row = computed(move || listing.with(|l| l.row(at.index()).cloned()));
-    let kind = computed(move || {
-        row.with(|row| row.as_ref().map(std::mem::discriminant))
-    });
+    let kind = computed(move || row.with(|row| row.as_ref().map(std::mem::discriminant)));
     let corners = computed(move || listing.with(|l| l.corners(at.index())));
     view()
         .items_center()
         .px(px(24.0))
-        .child(view().w_full().max_w(px(TABLE_WIDTH)).child(dynamic(move || {
-            // Another file is the same row with other words in it.
-            kind.get();
-            Some(match untracked(|| row.get())? {
-                Row::Heading { .. } => heading(store, listing, row).into_element(),
-                Row::Note { .. } => note(store, listing, row, corners).into_element(),
-                Row::Columns { .. } => columns().into_element(),
-                Row::File { .. } => file(store, listing, row, corners).into_element(),
-                Row::AllBack { .. } => text("Everything is back where it came from.")
-                    .type_subheading()
-                    .font_weight(FontWeight::NORMAL)
-                    .my(px(40.0))
-                    .into_element(),
-            })
-        })))
+        .child(
+            view()
+                .w_full()
+                .max_w(px(TABLE_WIDTH))
+                .child(dynamic(move || {
+                    // Another file is the same row with other words in it.
+                    kind.get();
+                    Some(match untracked(|| row.get())? {
+                        Row::Heading { .. } => heading(store, listing, row).into_element(),
+                        Row::Note { .. } => note(store, listing, row, corners).into_element(),
+                        Row::Columns { .. } => columns().into_element(),
+                        Row::File { .. } => file(store, listing, row, corners).into_element(),
+                        Row::AllBack { .. } => text("Everything is back where it came from.")
+                            .type_subheading()
+                            .font_weight(FontWeight::NORMAL)
+                            .my(px(40.0))
+                            .into_element(),
+                    })
+                })),
+        )
 }
 
 fn section_of(row: Memo<Option<Row>>) -> impl Fn() -> Option<usize> + Copy + 'static {
@@ -235,13 +237,18 @@ fn heading(store: Store, listing: Memo<Rc<Listing>>, row: Memo<Option<Row>>) -> 
     let section = section_of(row);
     let when_moved = move || {
         let when_ms = section().map_or(0, |s| listing.with(|l| l.when_ms(s)));
-        let twelve = matches!(locale_settings().hour_cycle, HourCycle::H11 | HourCycle::H12);
+        let twelve = matches!(
+            locale_settings().hour_cycle,
+            HourCycle::H11 | HourCycle::H12
+        );
         let now = format::local(nsh_core::time::unix_ms() as i64);
         let moment = format::moment(format::local(when_ms), now, twelve);
         format!("Moved {moment}")
     };
     let of = move |read: fn(&Listing, usize) -> String| {
-        move || SharedString::from(section().map_or(String::new(), |s| listing.with(|l| read(l, s))))
+        move || {
+            SharedString::from(section().map_or(String::new(), |s| listing.with(|l| read(l, s))))
+        }
     };
     let count = computed(move || {
         let batch = section().and_then(|s| listing.with(|l| l.batch(s).cloned()));
@@ -249,9 +256,8 @@ fn heading(store: Store, listing: Memo<Rc<Listing>>, row: Memo<Option<Row>>) -> 
         let left = entries.iter().filter(|e| e.state == EntryState::InTrash);
         left.count()
     });
-    let batch = move || {
-        untracked(section).and_then(|s| listing.with_untracked(|l| l.batch(s).cloned()))
-    };
+    let batch =
+        move || untracked(section).and_then(|s| listing.with_untracked(|l| l.batch(s).cloned()));
     view()
         .flex_row()
         .flex_wrap()
@@ -276,7 +282,9 @@ fn heading(store: Store, listing: Memo<Rc<Listing>>, row: Memo<Option<Row>>) -> 
                         .role(AccessibilityRole::Header)
                         .accessibility_level(2),
                 )
-                .child(text_if_any(of(Listing::from), |from| from.text_color(muted))),
+                .child(text_if_any(of(Listing::from), |from| {
+                    from.text_color(muted)
+                })),
         )
         .child(
             view()
@@ -293,11 +301,14 @@ fn heading(store: Store, listing: Memo<Rc<Listing>>, row: Memo<Option<Row>>) -> 
                     move || count.get() > 0 && listing.with(|l| l.has_many()),
                     move || {
                         [
-                            button().label(SHOW).size(ButtonSize::Small).on_press(move || {
-                                if let Some(folder) = batch().as_ref().and_then(trash_folder) {
-                                    store.open(folder);
-                                }
-                            }),
+                            button()
+                                .label(SHOW)
+                                .size(ButtonSize::Small)
+                                .on_press(move || {
+                                    if let Some(folder) = batch().as_ref().and_then(trash_folder) {
+                                        store.open(folder);
+                                    }
+                                }),
                             button()
                                 .label(move || {
                                     format!("Restore {}", format::plural(count.get(), "file"))
@@ -317,9 +328,7 @@ fn heading(store: Store, listing: Memo<Rc<Listing>>, row: Memo<Option<Row>>) -> 
 
 /// Files are on their way. One file is there before a button could gray out.
 fn busy(store: Store) -> impl Fn() -> bool + Copy + 'static {
-    move || {
-        store.moving().is_some() || store.restoring().is_some_and(|work| work.total > 1)
-    }
+    move || store.moving().is_some() || store.restoring().is_some_and(|work| work.total > 1)
 }
 
 /// The rounded corners of a card made of rows.
@@ -387,12 +396,13 @@ fn note(
 
 /// A cell of column `at`.
 fn cell(at: usize) -> View {
+    let large = || font_scale() > 1.25;
     view()
-        .flex_grow(COLUMNS[at])
+        .flex_grow(move || if large() { LARGE_COLUMNS } else { COLUMNS }[at])
         .flex_shrink(1.0)
         .basis(px(0.0))
         .min_w(px(0.0))
-        .px(px(16.0))
+        .px(move || px(if large() { 10.0 } else { 16.0 }))
         .when(at >= 3, |cell| cell.items_end())
 }
 
@@ -426,7 +436,12 @@ fn file(
         _ => None,
     });
     let read = move |read: fn(&File) -> String| {
-        move || or_blank(file.with(|f| f.as_ref().map(read).unwrap_or_default()).into())
+        move || {
+            or_blank(
+                file.with(|f| f.as_ref().map(read).unwrap_or_default())
+                    .into(),
+            )
+        }
     };
     let trashed = computed(move || file.with(|f| f.as_ref().map(|f| f.entry.trashed.clone())));
     let preview = move || match trashed.get() {
@@ -444,41 +459,45 @@ fn file(
         .tabular_nums()
         .role(AccessibilityRole::Row)
         .child(
-            cell(0).flex_row().items_center().gap(px(14.0)).child(
-                thumb()
-                    .src(move || preview().src())
-                    .failed(move || preview().failed())
-                    .w(px(60.0))
-                    .h(px(40.0))
-                    .flex_none(),
-            )
-            .child(
-                view()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .child(
-                        text(read(|f| f.name.clone()))
-                            .semibold()
-                            .number_of_lines(1u32)
-                            .text_overflow(nsh_core::EllipsizeMode::Middle)
-                            .tooltip(hint(read(|f| format::path(&f.entry.original)))),
-                    )
-                    .child(when(
-                        move || why.with(Option::is_some),
-                        move || {
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(icon(IconName::Warning, 14.0))
-                                .child(
-                                    text(move || or_blank(why.get().unwrap_or_default()))
-                                        .type_small()
-                                        .flex_1(),
-                                )
-                        },
-                    )),
-            ),
+            cell(0)
+                .flex_row()
+                .items_center()
+                .gap(px(14.0))
+                .child(
+                    thumb()
+                        .src(move || preview().src())
+                        .failed(move || preview().failed())
+                        .w(px(60.0))
+                        .h(px(40.0))
+                        .flex_none(),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(
+                            text(read(|f| f.name.clone()))
+                                .semibold()
+                                .number_of_lines(1u32)
+                                .text_overflow(nsh_core::EllipsizeMode::Middle)
+                                .tooltip(hint(read(|f| format::path(&f.entry.original)))),
+                        )
+                        .child(when(
+                            move || why.with(Option::is_some),
+                            move || {
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(icon(IconName::Warning, 14.0))
+                                    .child(
+                                        text(move || or_blank(why.get().unwrap_or_default()))
+                                            .type_small()
+                                            .flex_1(),
+                                    )
+                            },
+                        )),
+                ),
         )
         .child(cell(1).child(text(read(|f| f.from.clone())).truncate()))
         .child(
@@ -488,7 +507,7 @@ fn file(
                     .text_overflow(nsh_core::EllipsizeMode::Middle),
             ),
         )
-        .child(cell(3).child(text(read(|f| format::bytes(f.entry.size)))))
+        .child(cell(3).child(text(read(|f| format::bytes(f.entry.size))).whitespace_nowrap()))
         .child(
             cell(4).child(
                 button()

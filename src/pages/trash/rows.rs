@@ -356,12 +356,18 @@ mod tests {
                 batch(
                     "2",
                     20,
-                    vec![entry("a.jpg", "b.jpg", Restored), entry("c.jpg", "b.jpg", InTrash)],
+                    vec![
+                        entry("a.jpg", "b.jpg", Restored),
+                        entry("c.jpg", "b.jpg", InTrash),
+                    ],
                 ),
                 batch(
                     "1",
                     10,
-                    vec![entry("d.jpg", "e.jpg", InTrash), entry("f.jpg", "e.jpg", InTrash)],
+                    vec![
+                        entry("d.jpg", "e.jpg", InTrash),
+                        entry("f.jpg", "e.jpg", InTrash),
+                    ],
                 ),
             ],
             &[],
@@ -395,7 +401,11 @@ mod tests {
                 "1",
                 1,
                 vec![
-                    entry("Downloads/IMG_4410.jpg", "Camera Roll/IMG_4410 (1).HEIC", InTrash),
+                    entry(
+                        "Downloads/IMG_4410.jpg",
+                        "Camera Roll/IMG_4410 (1).HEIC",
+                        InTrash,
+                    ),
                     entry("Shared/tokyo.jpg", "Downloads/tokyo.jpg", InTrash),
                     entry("top.jpg", "top.JPG", InTrash),
                 ],
@@ -431,7 +441,9 @@ mod tests {
         );
         assert_eq!(list.message(0), "a.jpg is back in Downloads");
         assert_eq!(list.file(0, 0).unwrap().why.as_deref(), Some("In use."));
-        let notes: Vec<_> = (0..2).map(|n| list.note(0, n).unwrap().text.clone()).collect();
+        let notes: Vec<_> = (0..2)
+            .map(|n| list.note(0, n).unwrap().text.clone())
+            .collect();
         assert_eq!(
             notes,
             [
@@ -440,8 +452,20 @@ mod tests {
             ]
         );
         assert_eq!(list.rows.len(), 5);
-        assert_eq!(list.corners(1), Corners { top: true, bottom: false });
-        assert_eq!(list.corners(2), Corners { top: false, bottom: true });
+        assert_eq!(
+            list.corners(1),
+            Corners {
+                top: true,
+                bottom: false
+            }
+        );
+        assert_eq!(
+            list.corners(2),
+            Corners {
+                top: false,
+                bottom: true
+            }
+        );
     }
 
     #[test]

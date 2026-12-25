@@ -100,8 +100,7 @@ mod shell {
     pub const NOT_SENT: &str = "Windows did not send it to the Recycle Bin.";
     const NO_BIN: &str = "This drive has no Recycle Bin, so Windows would delete it for good. Delete it there yourself if you are sure.";
     const BIN_OFF: &str = "The Recycle Bin is turned off for this drive, so Windows would delete it for good. Delete it there yourself if you are sure.";
-    const PATH: &str =
-        "The Recycle Bin can’t take a path this long. Put the file back, or delete it there yourself.";
+    const PATH: &str = "The Recycle Bin can’t take a path this long. Put the file back, or delete it there yourself.";
     const NAME: &str = "The Recycle Bin can’t take a file with this name. Put the file back, or delete it there yourself.";
 
     /// The app's window, when it is the one in front. A number, to go to another thread.

@@ -1,0 +1,106 @@
+//! The trash folder's page, headless, on the demo's sample data.
+
+use std::{sync::Once, time::Duration};
+
+use nsh_core::{
+    element::Root,
+    file_dialog::FileRequest,
+    platform::{Idiom, Os},
+    prelude::*,
+};
+use nsh_engine::EngineConfig;
+use nsh_testing::{DialogAnswer, Headless};
+
+/// The app with the sample's ten files in the trash folder.
+fn start() -> Headless {
+    static DEMO: Once = Once::new();
+    // Before any app starts, and never changed after.
+    DEMO.call_once(|| unsafe { std::env::set_var("DUPE_DEMO", "trash") });
+    let tokens = nsh_base::tokens_of(Some(dupe::THEME)).expect("theme.json parses");
+    let mut config = EngineConfig::new(Root::of::<dupe::App>().tokens(tokens));
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    config.environment.file_requests = true;
+    let mut app = Headless::start(config).expect("the app starts");
+    app.set_viewport(size(px(1440.0), px(1000.0))).unwrap();
+    app.wait_for("10 files in the trash folder").unwrap();
+    app.wait_for("clip_0031 (1).mov").unwrap();
+    app
+}
+
+#[test]
+fn every_file_says_where_it_was_and_what_stayed() {
+    let app = start();
+    for text in [
+        "~/Pictures/!trash",
+        "from ~/Pictures",
+        "157 MB",
+        "These still take up space until you empty the folder.",
+        "IMG_4410 - Copy.jpg",
+        "Iceland 2023",
+        // The kept copy under its new name, and with its folder when it has
+        // the same name as the one that went.
+        "IMG_4410.HEIC",
+        "tokyo-night.jpg in Downloads",
+        "24.0 MB",
+    ] {
+        assert!(app.shows(text), "{text}");
+    }
+    assert!(app.screen().matches("text:/^Moved today at /").unwrap());
+    assert_eq!(app.screen().count("text:Restore").unwrap(), 10);
+}
+
+#[test]
+fn one_file_goes_back_and_the_page_says_where() {
+    let mut app = start();
+    app.press("Restore DSC_0192 (1).jpg to Iceland 2023")
+        .unwrap();
+    app.wait_for("DSC_0192 (1).jpg is back in Iceland 2023")
+        .unwrap();
+    app.wait_for("9 files in the trash folder").unwrap();
+    assert!(!app.shows("DSC_0192 (1).jpg"));
+    assert!(app.shows("Restore all 9"));
+    app.press("Restore tokyo-night.jpg to Shared").unwrap();
+    app.wait_for("tokyo-night.jpg is back in Shared").unwrap();
+    assert!(!app.shows("DSC_0192 (1).jpg is back in Iceland 2023"));
+}
+
+#[test]
+fn everything_goes_back_at_once() {
+    let mut app = start();
+    app.press("Restore all 10").unwrap();
+    app.wait_for("Everything is back where it came from.")
+        .unwrap();
+    app.wait_for("0 files in the trash folder").unwrap();
+    assert!(!app.screen().enabled("role:button[Restore all]").unwrap());
+    // The review offers the files again.
+    app.press("All groups").unwrap();
+    app.wait_for("Move 10 files").unwrap();
+}
+
+/// Emptying asks first, then hands every file to the system. On Windows the
+/// shell does that and not nsh: `src/store/recycle.rs` has its own tests.
+#[test]
+#[cfg(not(windows))]
+fn emptying_asks_and_then_sends_every_file() {
+    let mut app = start();
+    // The answer when a test says nothing is Cancel.
+    app.press("text:/^Empty into/").unwrap();
+    app.wait(Duration::from_millis(200)).unwrap();
+    assert!(app.screen().file_requests().is_empty());
+    assert!(app.shows("10 files in the trash folder"));
+
+    app.on_dialog(|dialog| {
+        assert_eq!(
+            dialog.title.as_deref(),
+            Some("Send 10 files to the system trash?")
+        );
+        DialogAnswer::Press("Empty trash folder".into())
+    });
+    app.press("text:/^Empty into/").unwrap();
+    app.wait_for("0 files in the trash folder").unwrap();
+    assert!(app.shows("The trash folder is empty"));
+    let sent = app.screen().file_requests().iter();
+    let sent = sent.filter(|r| matches!(r, FileRequest::MoveToTrash(_)));
+    assert_eq!(sent.count(), 10);
+}

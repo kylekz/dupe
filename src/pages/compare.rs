@@ -14,7 +14,7 @@ use nsh_core::prelude::*;
 use self::{
     facts::{Facts, Verdict},
     keep::keep,
-    picture::{Wipe, picture, sharper, toolbar},
+    picture::{Wipe, picture, sharper, stills_note, toolbar},
     table::table,
 };
 use super::{back_button, spacer};
@@ -57,7 +57,8 @@ impl Shown {
     fn new(store: Store, group: Prop<u32>) -> Self {
         let group = computed(move || group.get() as usize);
         let facts = computed(move || {
-            let facts = store.report(|report| Facts::of(report, group.get()));
+            let rules = store.setting(|s| s.rules.clone());
+            let facts = store.report(|report| Facts::of(report, group.get(), &rules));
             facts.flatten().map(Rc::new)
         });
         let verdict = computed(move || {
@@ -95,7 +96,7 @@ impl Shown {
         }
     }
 
-    /// Files of the group, in the report's order.
+    /// Files of the group, in the page's order.
     fn files(&self) -> Vec<FileId> {
         self.facts.with(|facts| match facts {
             Some(facts) => facts.items.iter().map(|item| item.id).collect(),
@@ -190,13 +191,26 @@ pub fn Compare(props: CompareProps) -> impl IntoElement {
     let next = move || shown.go(neighbours.with_untracked(|n| n.after));
     keys(shown, back, next);
     let fact = move |read: fn(&Facts) -> SharedString| {
-        move || or_blank(shown.facts.with(|f| f.as_deref().map(read).unwrap_or_default()))
+        move || {
+            or_blank(
+                shown
+                    .facts
+                    .with(|f| f.as_deref().map(read).unwrap_or_default()),
+            )
+        }
     };
     page(
         header_bar()
             .child(back_button(store, "All groups"))
-            .child(title(fact(|f| f.title.clone())))
-            .child(text(fact(|f| f.what.clone())).flex_none().text_color(muted))
+            .child(title(fact(|f| f.title.clone())).min_w(px(90.0)))
+            // The first to give way in a small window.
+            .child(
+                text(fact(|f| f.what.clone()))
+                    .flex_shrink(20.0)
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_color(muted),
+            )
             .child(spacer())
             .child(text_if_any(
                 move || neighbours.with(|n| n.place.clone()),
@@ -235,7 +249,8 @@ pub fn Compare(props: CompareProps) -> impl IntoElement {
                     .py(px(20.0))
                     .gap(px(14.0))
                     .child(toolbar(shown))
-                    .child(picture(shown)),
+                    .child(picture(shown))
+                    .child(stills_note(shown)),
             )
             .child(details(shown)),
         None,
@@ -246,7 +261,8 @@ pub fn Compare(props: CompareProps) -> impl IntoElement {
 fn details(shown: Shown) -> impl IntoElement {
     let width = move || {
         let copies = shown.files().len().max(3) - 3;
-        px((DETAILS_WIDTH + copies as f32 * DETAILS_MORE).min(DETAILS_MOST))
+        let width = (DETAILS_WIDTH + copies as f32 * DETAILS_MORE).min(DETAILS_MOST);
+        px(width * font_scale().max(1.0))
     };
     let heading = move || {
         let choice = shown.verdict.with(|v| v.as_ref().and_then(|v| v.choice));

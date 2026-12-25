@@ -578,10 +578,8 @@ impl<'a> Mover<'a> {
 
     /// True when there is nothing left to do.
     fn settle_one(&mut self, note: &Note) -> bool {
-        let now = match Mark::of(&note.from) {
-            Ok(now) => now,
-            // The move was finished, unless the whole drive is away.
-            Err(_) => return note.from.parent().is_some_and(is_folder),
+        let Ok(now) = Mark::of(&note.from) else {
+            return self.finish(note);
         };
         if !note.seen.looks_like(&now) {
             return true;
@@ -602,6 +600,23 @@ impl<'a> Mover<'a> {
             }
         }
         clean
+    }
+
+    /// Without the original the move was finished, as a rule. But two drives do
+    /// not keep one order: a power cut can undo the copy's last rename and not
+    /// the removal, and then the photo is only in the temporary copy.
+    fn finish(&mut self, note: &Note) -> bool {
+        let near = |path: &Path| path.parent().is_some_and(is_folder);
+        // A whole drive can be away.
+        if !near(&note.from) || !near(&note.to) {
+            return false;
+        }
+        let whole = plain_file(&note.part).is_some_and(|meta| meta.len() == note.seen.size);
+        if !whole || !is_gone(&note.from) || is_there(&note.to) {
+            return true;
+        }
+        let (part, to) = (sys::real(&note.part), sys::real(&note.to));
+        self.rename_real(&part, &to, true, "place copy").is_ok()
     }
 }
 

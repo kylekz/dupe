@@ -356,6 +356,53 @@ fn an_original_that_changes_while_it_is_copied_stays() {
     }
 }
 
+/// The removal of the original was on its drive when the power went, and the
+/// copy's last rename was not yet on the other one.
+#[test]
+fn a_copy_that_a_power_cut_put_back_under_its_temporary_name() {
+    for restoring in [false, true] {
+        let world = World::new();
+        let kept = world.write("k.jpg", "one");
+        let loser = world.write("a.jpg", "one");
+        let moves = [ask(&loser, &kept)];
+        let batch = restoring.then(|| world.run(&in_scanned(), &moves).0);
+        let to = if restoring {
+            loser.clone()
+        } else {
+            world.path("!trash/a.jpg")
+        };
+        let notes = world.journal.path().to_path_buf();
+        let hook = move |name: &str| {
+            if name == "original removed" {
+                let note = files(&notes)
+                    .into_keys()
+                    .find_map(|name| Some(name.strip_suffix(".copying")?.to_owned()));
+                let part = to.with_file_name(format!(".dupe-{}.part", note.unwrap()));
+                fs::rename(&to, part)?;
+                fault::crash();
+            }
+            apart(name)
+        };
+        let journal = world.journal();
+        let finished = fault::until_crash(|| {
+            fault::with(hook, || match &batch {
+                Some(batch) => drop(journal.restore(&batch.id, &trashed(batch))),
+                None => drop(world.run(&in_scanned(), &moves)),
+            })
+        });
+        assert!(finished.is_none());
+        assert!(!loser.exists());
+
+        let listed: Vec<PathBuf> = world.journal().batches().iter().flat_map(trashed).collect();
+        assert_eq!(loser.exists(), restoring);
+        if !restoring {
+            assert_eq!(listed, [world.path("!trash/a.jpg")]);
+        }
+        assert_eq!(contents(&world)["one"], 2);
+        world.assert_journal_is_clean();
+    }
+}
+
 /// The temporary name is taken: that is no reason to go through other names for the file.
 #[test]
 fn a_temporary_copy_in_the_way() {

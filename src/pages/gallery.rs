@@ -154,6 +154,13 @@ fn choices() -> impl IntoElement {
                 .child(checkbox().label("Not checked"))
                 .child(
                     checkbox()
+                        .label("With a note")
+                        .note("Under the label, as a radio’s")
+                        .checked(checked)
+                        .on_change(flip(checked)),
+                )
+                .child(
+                    checkbox()
                         .label("Checked, disabled")
                         .checked(true)
                         .disabled(true),

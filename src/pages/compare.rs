@@ -43,6 +43,7 @@ pub struct CompareProps {
 struct Shown {
     store: Store,
     group: Memo<GroupId>,
+    neighbours: Memo<Neighbours>,
     facts: Memo<Option<Rc<Facts>>>,
     verdict: Memo<Option<Rc<Verdict>>>,
     state: Memo<Option<GroupState>>,
@@ -58,6 +59,10 @@ struct Shown {
 impl Shown {
     fn new(store: Store, group: Prop<u32>) -> Self {
         let group = computed(move || group.get() as usize);
+        let neighbours = computed(move || {
+            let filter = store.filter();
+            Neighbours::of(&store.groups(filter), group.get(), filter)
+        });
         let facts = computed(move || {
             let rules = store.setting(|s| s.rules.clone());
             let facts = store.report(|report| Facts::of(report, group.get(), &rules));
@@ -89,6 +94,7 @@ impl Shown {
         Self {
             store,
             group,
+            neighbours,
             facts,
             verdict,
             state,
@@ -187,10 +193,7 @@ impl Neighbours {
 pub fn Compare(props: CompareProps) -> impl IntoElement {
     let store = store();
     let shown = Shown::new(store, props.group);
-    let neighbours = computed(move || {
-        let filter = store.filter();
-        Neighbours::of(&store.groups(filter), shown.group.get(), filter)
-    });
+    let neighbours = shown.neighbours;
     let back = move || shown.go(neighbours.with_untracked(|n| n.before));
     let next = move || shown.go(neighbours.with_untracked(|n| n.after));
     keys(shown, back, next);

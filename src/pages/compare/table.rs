@@ -144,7 +144,6 @@ fn cell(shown: Shown, cell: &Cell, item: &Item) -> View {
         Weight::Plain => value.into_element(),
         Weight::Best => value.semibold().into_element(),
         Weight::Winner => view()
-            .max_w_full()
             .px(px(6.0))
             .py(px(2.0))
             .mx(px(-6.0))

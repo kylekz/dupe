@@ -10,7 +10,7 @@ A page is a component in `src/pages/`. It reads the store, builds from `ui`, and
 |---|---|
 | The page's frame | `page(header_bar().child(..), content, Some(footer_bar().child(..).into_element()))`, `wordmark()`, `title(..)`, `footer_total(figure, line, note)` |
 | Actions | `button().label(..).variant(..).size(..).icon(..).on_press(..)`, `icon_button().icon(..).label(..)` |
-| Choices | `switch()`, `checkbox()`, `radio()` and `option_card()` inside `radio_group("name")`, `segment()` inside `segments("name")` |
+| Choices | `switch()`, `checkbox()` and `radio()` (both take a `.note(..)`), and `option_card()` inside `radio_group("name")`, `segment()` inside `segments("name")` |
 | Text | `text_input()` with `.error(..)`, or `.wrong(..)` when the page says beside it what is wrong |
 | Pictures | `sample_picture(width, Framing::WHOLE)` (part of the program), `thumb()`, `keep_ring()`, `badge(BadgeKind::.., ..)`, `icon(IconName::.., size)` |
 | Things to press | `row_button()` in a list, `frame_toggle()` inside `frame_group("name")` for pictures of which one is kept |

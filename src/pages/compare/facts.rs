@@ -252,7 +252,8 @@ impl Verdict {
                 .collect(),
         };
         rows.push(fact("Folder", &|file| folder(report, file)));
-        if !rules.order.contains(&Rule::Older) {
+        let by_the_hour = |f: &&MediaFile| f.modified_ms.is_some_and(|ms| share_a_day(ms, &files));
+        if !rules.order.contains(&Rule::Older) || files.iter().any(by_the_hour) {
             rows.push(fact("Date", &date));
         }
         Some(Self {
@@ -308,19 +309,24 @@ fn value(
         }
         Rule::Older => match file.modified_ms {
             Some(ms) => {
-                let day = |ms| format::date(format::local(ms));
-                let others = files.iter().filter_map(|f| f.modified_ms);
-                // The same day needs the hour to show which is older.
-                if others.filter(|o| *o != ms).any(|o| day(o) == day(ms)) {
-                    let time = format::time(format::local(ms), false);
-                    format!("{}, {time}", day(ms))
-                } else {
-                    day(ms)
+                let time = format::time(format::local(ms), false);
+                match share_a_day(ms, files) {
+                    // The row of dates below has the day.
+                    true => time,
+                    false => format::date(format::local(ms)),
                 }
             }
             None => UNKNOWN.into(),
         },
     }
+}
+
+/// Another of `files` is of the day of `ms` and not of that moment: the day
+/// alone would not show which is older.
+fn share_a_day(ms: i64, files: &[&MediaFile]) -> bool {
+    let day = |ms: i64| format::local(ms).div_euclid(86_400_000);
+    let others = files.iter().filter_map(|f| f.modified_ms);
+    others.filter(|o| *o != ms).any(|o| day(o) == day(ms))
 }
 
 /// As [`Rule::PreferredFolder`] compares: part by part, without case.
@@ -735,6 +741,29 @@ mod tests {
         assert_eq!(verdict.rows[0].cells[2].weight, Weight::Quiet);
         assert_eq!(verdict.rows[0].cells[0].weight, Weight::Best);
         assert_eq!(&*verdict.rows[1].cells[2].text, UNKNOWN);
+    }
+
+    #[test]
+    fn copies_of_one_day_are_told_apart_by_the_hour() {
+        let mut files = vec![
+            file("a.jpg", (400, 300), 10, true),
+            file("b.jpg", (400, 300), 10, true),
+        ];
+        files[1].modified_ms = files[1].modified_ms.map(|ms| ms + 60_000);
+        let older = rules(&[Rule::Older]);
+        let shown = |files: &[MediaFile]| -> Vec<(String, String)> {
+            let report = report(MatchLevel::Identical, files.to_vec());
+            let verdict = Verdict::of(&report, 0, &older).unwrap();
+            let row = |r: &Row| (r.label.to_string(), r.cells[0].text.to_string());
+            verdict.rows.iter().map(row).collect()
+        };
+        let rows = shown(&files);
+        assert!(rows[0].1.contains(':'), "{rows:?}");
+        assert_eq!(rows[2].0, "Date");
+        files[1].modified_ms = Some(0);
+        let rows = shown(&files);
+        assert!(rows[0].1.contains("Aug 2024"), "{rows:?}");
+        assert_eq!(rows.len(), 2);
     }
 
     #[test]

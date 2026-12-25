@@ -434,11 +434,12 @@ fn half(store: Store, wipe: Wipe, item: Memo<Option<Item>>, side: Side) -> impl 
         // under the new name while this one loads.
         .child(dynamic(move || {
             let id = file.get()?;
-            Some(still(store, wipe, id, side))
+            let video = item.with_untracked(|item| item.as_ref().is_some_and(|i| i.video));
+            Some(still(store, wipe, id, side, video))
         }))
 }
 
-fn still(store: Store, wipe: Wipe, id: FileId, side: Side) -> impl IntoElement {
+fn still(store: Store, wipe: Wipe, id: FileId, side: Side, video: bool) -> impl IntoElement {
     let at = move |s: StyleRefinement| {
         let frame = wipe.frame();
         let start = match side {
@@ -495,7 +496,14 @@ fn still(store: Store, wipe: Wipe, id: FileId, side: Side) -> impl IntoElement {
                 .text_color(strip_muted)
                 .type_small()
                 .child(icon(IconName::PictureOff, 28.0))
-                .child(text("Dupe can’t show this file.").text_center())
+                .child(
+                    text(if video {
+                        "Dupe can’t show a still of this video."
+                    } else {
+                        "Dupe can’t show this picture."
+                    })
+                    .text_center(),
+                )
         }))
 }
 
@@ -626,7 +634,13 @@ fn name_tag(shown: Shown, item: Memo<Option<Item>>, side: Side) -> View {
             own.is_some_and(|(_, fate)| matches!(fate, Fate::Keep { .. }))
         })
     });
-    let is_video = move || item.with(|item| item.as_ref().is_some_and(|item| item.video));
+    let is_video = computed(move || item.with(|i| i.as_ref().is_some_and(|i| i.video)));
+    let elsewhere = move || {
+        is_video.get()
+            || id
+                .get()
+                .is_some_and(|id| store.preview(id, FIT_SIDE).failed())
+    };
     view()
         .absolute()
         .bottom(px(14.0))
@@ -637,17 +651,23 @@ fn name_tag(shown: Shown, item: Memo<Option<Item>>, side: Side) -> View {
         .max_w(relative(0.44))
         .gap(px(8.0))
         .pointer_events(PointerEvents::BoxNone)
-        .child(when(is_video, move || {
+        .child(when(elsewhere, move || {
             button()
-                .label("Open in video player")
+                .label(move || match is_video.get() {
+                    true => "Open in video player",
+                    false => "Open in photo viewer",
+                })
                 .variant(ButtonVariant::Strip)
-                .icon(IconName::Play)
+                .icon(move || is_video.get().then_some(IconName::Play))
                 .accessibility_label(move || {
                     let name = item.with(|item| item.as_ref().map(Item::full_name));
-                    Some(SharedString::from(format!(
-                        "Open {} in your video player",
-                        name.unwrap_or_default()
-                    )))
+                    let what = if is_video.get() {
+                        "video player"
+                    } else {
+                        "photo viewer"
+                    };
+                    let name = name.unwrap_or_default();
+                    Some(SharedString::from(format!("Open {name} in your {what}")))
                 })
                 .on_press(move || {
                     let path = id
@@ -714,18 +734,22 @@ pub fn stills_note(shown: Shown) -> impl IntoElement {
 /// Has the next group's pictures made while the user looks at this one.
 fn fetch_the_next(shown: Shown) {
     let store = shown.store;
-    let settled = computed(move || {
-        let ready = |id| !matches!(store.preview(id, FIT_SIDE), Preview::Pending);
+    let done = computed(move || {
+        let ready = |id| store.preview(id, FIT_SIDE) != Preview::Pending;
         shown.pair.get().is_some_and(|(a, b)| ready(a) && ready(b))
     });
     effect(move || {
-        if !settled.get() {
+        let next = shown.neighbours.with(|n| n.after).filter(|_| done.get());
+        let Some(state) = next.and_then(|next| store.group(next)) else {
             return;
-        }
-        let next = shown.group.get() + 1;
-        let files = store.report(|r| r.groups.get(next).map(|g| g.files.clone()));
-        for file in files.flatten().unwrap_or_default().into_iter().take(2) {
-            store.preview(file, FIT_SIDE);
+        };
+        let (mut kept, rest): (Vec<_>, Vec<_>) = state
+            .files
+            .iter()
+            .partition(|(_, fate)| matches!(fate, Fate::Keep { .. }));
+        kept.extend(rest);
+        for (file, _) in kept.into_iter().take(2) {
+            store.preview(*file, FIT_SIDE);
         }
     });
 }

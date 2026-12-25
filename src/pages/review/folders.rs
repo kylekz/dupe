@@ -501,7 +501,7 @@ mod tests {
             files: 9,
             decides,
         };
-        let mut others = vec![
+        let mut others = [
             other("Backup 2024", 705),
             other("Backup 2024/old laptop/Camera", 512),
             other("Camera", 528),

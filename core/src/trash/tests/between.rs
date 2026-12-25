@@ -258,6 +258,31 @@ fn no_record_takes_the_file_of_another() {
     assert_eq!((next.id.as_str(), next.order), ("1-4", 4));
 }
 
+/// The trash folder turns into a link to the photos themselves, after it was
+/// checked: files get another name at worst, and still come back.
+#[cfg(unix)]
+#[test]
+fn a_trash_folder_that_becomes_a_link_to_the_photos() {
+    let world = World::new();
+    let kept = world.write("k.jpg", "one");
+    let moves = ["a.jpg", "b.jpg"].map(|name| ask(&world.write(name, name), &kept));
+    let before = world.files();
+    let (root, trash) = (world.root().to_path_buf(), world.path("!trash"));
+    let hook = move |name: &str| {
+        if name == "planned" {
+            std::os::unix::fs::symlink(&root, &trash)?;
+        }
+        Ok(())
+    };
+    let (batch, _) = fault::with(hook, || world.run(&in_scanned(), &moves));
+    fs::remove_file(world.path("!trash")).unwrap();
+    assert_eq!(world.files().len(), before.len());
+    std::os::unix::fs::symlink(world.root(), world.path("!trash")).unwrap();
+    assert_eq!(restore(&world, &batch).failed, []);
+    fs::remove_file(world.path("!trash")).unwrap();
+    assert_eq!(world.files(), before);
+}
+
 /// Another photo has the name in the trash folder now: it was never in `original`'s place.
 #[test]
 fn another_file_in_the_trash_folder_is_not_the_one_that_moved() {

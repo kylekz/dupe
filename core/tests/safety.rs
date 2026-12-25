@@ -35,13 +35,18 @@ fn hash(bytes: &[u8]) -> Hash {
 }
 
 /// Every file under `dir` by relative path, with its bytes. A link counts as a
-/// file holding its target, so that one replaced by something else shows.
+/// file holding its target, so that one replaced by something else shows. The
+/// journal's lock file is left out: Windows lets nobody read it while it is held.
 fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut folders = vec![dir.to_path_buf()];
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(&folder).expect("a folder of the test can be read") {
             let path = entry.expect("its entries can be read").path();
+            let rel = path.strip_prefix(dir).expect("it is inside").to_path_buf();
+            if rel == Path::new("lock") {
+                continue;
+            }
             let kind = fs::symlink_metadata(&path)
                 .expect("an entry has metadata")
                 .file_type();
@@ -58,7 +63,6 @@ fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
             } else {
                 fs::read(&path).expect("a file of the test can be read")
             };
-            let rel = path.strip_prefix(dir).expect("it is inside").to_path_buf();
             found.insert(rel, bytes);
         }
     }

@@ -270,8 +270,8 @@ impl Journal {
     }
 
     /// Whether there are photos or videos in `folder` that no clean-up on record
-    /// put there. As a trash folder it would keep them out of scans, so whoever
-    /// picks it should be told, and a scan should not leave it out.
+    /// put there. While it is the chosen trash folder a scan would leave them
+    /// out, so whoever picks it should be told.
     pub fn has_own_photos(&self, folder: &Path) -> bool {
         let in_trash = record::in_trash(&record::load_all(&self.dir));
         has_others(

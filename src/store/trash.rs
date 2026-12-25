@@ -105,8 +105,7 @@ impl Store {
                 let mut returned = Vec::new();
                 for (id, files) in &asked {
                     let report = restore_in_steps(&*engine, id, files, &counted);
-                    all.done.extend(report.done.iter().cloned());
-                    all.elsewhere.extend(report.elsewhere.iter().cloned());
+                    all.append(report.clone());
                     if let Some(batch) = recorded.iter().find(|b| b.id == *id) {
                         returned.push(Returned::restored(batch, report));
                     }
@@ -289,11 +288,7 @@ fn restore_in_steps(
         let (now, later) = files.split_at(step.min(files.len()));
         let started = std::time::Instant::now();
         match engine.restore(batch, now) {
-            Ok(part) => {
-                report.done.extend(part.done);
-                report.failed.extend(part.failed);
-                report.elsewhere.extend(part.elsewhere);
-            }
+            Ok(part) => report.append(part),
             Err(error) => {
                 // It is about the record, not these files: the rest would fare no better.
                 let why = Trouble::Other(error.to_string());

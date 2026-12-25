@@ -605,29 +605,29 @@ fn an_old_scan_that_ends_late_says_nothing() {
 // --- Undo -------------------------------------------------------------------
 
 #[test]
-fn undo_knows_that_a_kept_file_still_has_its_new_name() {
-    let photos = Photos::new(&[("a (1).jpg", "one"), ("b.jpg", "one")]);
+fn undo_follows_a_kept_file_back_to_its_own_name() {
+    let photos = Photos::new(&[("a (1).jpg", "one"), ("x/a.jpg", "one"), ("y/a.jpg", "one")]);
     let root = photos.root("A");
     play(&photos.engine, move |store| async move {
-        reviewed(store, root).await;
-        let (kept, other) = (file(store, "a (1).jpg"), file(store, "b.jpg"));
+        reviewed(store, root.clone()).await;
+        let kept = file(store, "a (1).jpg");
+        let place = || untracked(|| store.path_of(kept)).unwrap();
         store.pick(0, vec![kept]);
         until("the plan", || store.is_planned()).await;
-        moved(store).await;
-        store.undo();
-        restored(store).await;
-        for id in [kept, other] {
-            let path = untracked(|| store.path_of(id)).unwrap();
-            assert!(path.is_file(), "{} is not there", path.display());
+        // Twice, as a file looked for under the wrong name would not move again.
+        for _ in 0..2 {
+            moved(store).await;
+            let clean_up = untracked(|| store.moved()).unwrap();
+            assert_eq!((clean_up.files, &*clean_up.failed), (2, &[][..]));
+            assert_eq!(place(), root.join("a.jpg"));
+            assert!(place().is_file());
+            store.undo();
+            restored(store).await;
+            assert_eq!(place(), root.join("a (1).jpg"));
+            assert!(place().is_file());
+            let tidied = Some("a.jpg".into());
+            assert_eq!(fate(store, "a (1).jpg"), Fate::Keep { rename: tidied });
         }
-        // The other way around, with the file under its new name.
-        store.pick(0, vec![other]);
-        until("the plan", || store.is_planned()).await;
-        moved(store).await;
-        assert_eq!(fate(store, "a (1).jpg"), Fate::Gone);
-        assert_eq!(fate(store, "b.jpg"), Fate::Keep { rename: None });
-        let moved = untracked(|| store.moved()).unwrap();
-        assert_eq!((moved.files, &*moved.failed), (1, &[][..]));
     });
 }
 

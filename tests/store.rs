@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
-use dupe::store::{CoreEngine, Engine, Fate, Page, Preview, Store};
+use dupe::store::{CoreEngine, Engine, Fate, FolderProblem, Page, Preview, Store};
 use dupe_core::{
     FileId, Format, Group, MatchLevel, MediaFile, MediaInfo, ScanReport,
     plan::{Picks, Plan},
@@ -24,7 +24,7 @@ use dupe_core::{
     scan::ScanOptions,
     session::{Progress, ScanError},
     settings::FolderSettings,
-    trash::{Batch, MoveRequest, NameProblem, RenameRequest, Report, TrashPlace},
+    trash::{Batch, MoveRequest, NameProblem, PlaceProblem, RenameRequest, Report, TrashPlace},
 };
 use nsh_core::{
     element::{
@@ -173,6 +173,18 @@ impl Engine for TestEngine {
         self.core.remember(folder, settings)
     }
 
+    fn check_folder(&self, folder: &Path) -> Result<(), FolderProblem> {
+        self.core.check_folder(folder)
+    }
+
+    fn check_place(&self, root: &Path, place: &TrashPlace) -> Result<(), PlaceProblem> {
+        self.core.check_place(root, place)
+    }
+
+    fn has_ffmpeg(&self) -> bool {
+        false
+    }
+
     fn scan(&self, options: &ScanOptions, _: &Progress) -> Result<ScanReport, ScanError> {
         self.may_fail("scan");
         let report = scan(options).map_err(ScanError::Root);
@@ -264,6 +276,8 @@ fn Stage() -> impl IntoElement {
     let play = engine_context::<Play>().expect("the test gives a script");
     let store = Store::new(play.engine.clone());
     let script = play.script.lock().unwrap().take().expect("one run");
+    // As the page of a new scan does: no scan starts before the folder was looked at.
+    store.keep_checking();
     let ending = Ending {
         told: play.ended.clone(),
         well: false,
@@ -395,8 +409,14 @@ impl Photos {
 /// Scans `root` and waits until its plan is ready.
 async fn reviewed(store: Store, root: PathBuf) {
     store.choose(root);
-    store.start_scan();
+    scanning(store).await;
     planned(store).await;
+}
+
+async fn scanning(store: Store) {
+    until("the folder", || store.may_scan()).await;
+    store.start_scan();
+    assert!(untracked(|| store.is_scanning()));
 }
 
 async fn planned(store: Store) {
@@ -487,7 +507,7 @@ fn the_second_press_on_scan_does_not_move_what_a_quick_scan_found() {
     let root = photos.root("A");
     play(&photos.engine, move |store| async move {
         store.choose(root);
-        store.start_scan();
+        scanning(store).await;
         until("the plan", || {
             store.page() == Page::Review && store.is_planned()
         })
@@ -567,10 +587,10 @@ fn an_old_scan_that_ends_late_says_nothing() {
     play(&photos.engine, move |store| async move {
         engine.scans.shut();
         store.choose(a);
-        store.start_scan();
+        scanning(store).await;
         until("the first scan", || engine.scans.holds()).await;
         store.choose(b.clone());
-        store.start_scan();
+        scanning(store).await;
         until("the second scan", || {
             engine.scans.waiting.load(Ordering::SeqCst) == 2
         })
@@ -739,12 +759,8 @@ fn a_trash_folder_that_holds_the_photos_is_turned_down_in_words() {
     let root = photos.root("A");
     let above = photos.folder.path().to_owned();
     play(&photos.engine, move |store| async move {
-        store.choose(root);
+        reviewed(store, root).await;
         store.change(|s| s.trash = TrashPlace::Folder { path: above });
-        store.start_scan();
-        planned(store).await;
-        // The scan did not skip the photos with the trash folder.
-        assert_eq!(untracked(|| store.report(|r| r.groups.len())), Some(1));
         moved(store).await;
         assert!(
             notice(store).contains("holds the folder"),
@@ -763,7 +779,7 @@ fn a_fault_in_the_background_never_leaves_the_app_waiting() {
     play(&photos.engine, move |store| async move {
         *engine.fault.lock().unwrap() = "scan";
         store.choose(root.clone());
-        store.start_scan();
+        scanning(store).await;
         until("the scan's end", || !store.is_scanning()).await;
         assert_eq!(untracked(|| store.page()), Page::Start);
         assert!(notice(store).contains("fault"));

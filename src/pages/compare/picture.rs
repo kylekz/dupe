@@ -452,7 +452,8 @@ fn still(store: Store, wipe: Wipe, id: FileId, side: Side, video: bool) -> impl 
             .h(px(frame.height))
     };
     let large = computed(move || wipe.is_larger());
-    let failed = move || store.preview(id, FIT_SIDE).failed();
+    let broken = signal(false);
+    let failed = move || broken.get() || store.preview(id, FIT_SIDE).failed();
     let layer = move |src: Memo<Option<SharedString>>| {
         when(
             move || src.with(Option::is_some),
@@ -463,6 +464,7 @@ fn still(store: Store, wipe: Wipe, id: FileId, side: Side, video: bool) -> impl 
                     .size_full()
                     .object_fit(ResizeMode::Contain)
                     .fade_duration(0.0)
+                    .on_error(move |_: &str| broken.set(true))
             },
         )
     };

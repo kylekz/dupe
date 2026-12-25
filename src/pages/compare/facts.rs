@@ -158,6 +158,14 @@ pub fn rule_name(rule: Rule) -> &'static str {
     }
 }
 
+/// [`rule_name`] in the narrow first column of the table.
+fn short_name(rule: Rule) -> &'static str {
+    match rule {
+        Rule::PreferredFolder => "Your folders",
+        rule => rule_name(rule),
+    }
+}
+
 /// How a cell of the table looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Weight {
@@ -232,7 +240,7 @@ impl Verdict {
                     })
                     .collect();
                 Row {
-                    label: format!("{}. {}", at + 1, rule_name(step.rule)).into(),
+                    label: format!("{}. {}", at + 1, short_name(step.rule)).into(),
                     turn: Some(turn(group, &steps, step)),
                     decides: step.turn == Turn::Decided,
                     cells,
@@ -304,7 +312,7 @@ fn value(
             match folders.position(|folder| in_folder(file, folder)) {
                 Some(at) if rules.preferred_folders.len() > 1 => format!("Choice {}", at + 1),
                 Some(_) => "Preferred".into(),
-                None => "Not preferred".into(),
+                None => "Not listed".into(),
             }
         }
         Rule::Older => match file.modified_ms {

@@ -8,10 +8,11 @@
 mod engine;
 mod planned;
 mod recycle;
+mod returned;
 mod thumbs;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Deref,
     path::{Path, PathBuf},
     sync::{
@@ -42,6 +43,7 @@ use nsh_core::{
 pub use self::{
     engine::{CoreEngine, Engine},
     planned::{Done, Planned},
+    returned::{Returned, Stayed},
     thumbs::Preview,
 };
 use crate::format;
@@ -139,7 +141,7 @@ pub struct Moved {
 pub struct Shared<T>(Arc<T>);
 
 impl<T> Shared<T> {
-    fn new(value: T) -> Self {
+    pub(crate) fn new(value: T) -> Self {
         Self(Arc::new(value))
     }
 }
@@ -214,6 +216,7 @@ pub struct Store {
     moved: Signal<Option<Shared<Moved>>>,
     batches: Signal<Shared<Vec<Batch>>>,
     restoring: Signal<Option<Work>>,
+    returned: Signal<Shared<Vec<Returned>>>,
 
     window: Stored<Option<WindowRef>>,
     closing: Stored<bool>,
@@ -266,6 +269,7 @@ impl Store {
             moved: signal(None),
             batches: signal(Shared::default()),
             restoring: signal(None),
+            returned: signal(Shared::default()),
             window: stored(None),
             closing: stored(false),
         };
@@ -1044,6 +1048,11 @@ impl Store {
         self.restore(vec![(batch.to_owned(), vec![entry.trashed.clone()])]);
     }
 
+    /// Puts back every file of one clean-up.
+    pub fn restore_batch(&self, batch: &Batch) {
+        self.restore(vec![(batch.id.clone(), in_trash(batch))]);
+    }
+
     /// Puts back every file in the trash folders.
     pub fn restore_all(&self) {
         let all = self
@@ -1066,27 +1075,30 @@ impl Store {
         self.task(async move {
             let counted = work.count.clone();
             let ids: Vec<_> = asked.iter().map(|(id, _)| id.clone()).collect();
+            let recorded = before.clone();
             let result = blocking(move || {
-                let mut failed = Vec::new();
+                let mut returned = Vec::new();
                 for (id, files) in &asked {
-                    match engine.restore(id, files) {
-                        Ok(report) => failed.extend(report.failed),
-                        Err(error) => failed.extend(
-                            files
-                                .iter()
-                                .map(|f| (f.clone(), Trouble::Other(error.to_string()))),
-                        ),
+                    let report = engine.restore(id, files).unwrap_or_else(|error| {
+                        let failed = |f: &PathBuf| (f.clone(), Trouble::Other(error.to_string()));
+                        Report {
+                            failed: files.iter().map(failed).collect(),
+                            ..Report::default()
+                        }
+                    });
+                    if let Some(batch) = recorded.iter().find(|b| b.id == *id) {
+                        returned.push(Returned::restored(batch, report));
                     }
                     counted.fetch_add(files.len(), Ordering::Relaxed);
                 }
                 engine.disk_changed();
-                (failed, engine.batches())
+                (returned, engine.batches())
             })
             .await;
             work.stop();
             batch(|| {
                 this.restoring.set(None);
-                let Ok((failed, batches)) = result else {
+                let Ok((returned, batches)) = result else {
                     this.reload_batches();
                     this.say("Putting files back stopped because of a fault in Dupe. The trash folder shows what is left.");
                     return;
@@ -1109,38 +1121,37 @@ impl Store {
                     this.moved.set(None);
                 }
                 this.batches.set(Shared::new(batches));
-                if let Some((path, trouble)) = failed.first() {
-                    let what = match failed.len() {
-                        1 => format!("{} stayed in the trash folder", format::name(path)),
-                        n => format!("{} stayed in the trash folder", format::plural(n, "file")),
-                    };
-                    this.say(format!("{what}: {}", reason(trouble)));
+                // The trash folder's page says it beside each file.
+                if this.page.get_untracked() != Page::Trash
+                    && let Some(summary) = returned::summary(&returned)
+                {
+                    this.say(summary);
                 }
+                this.returned.set(Shared::new(returned));
             });
             this.close_if_asked();
         });
     }
 
+    /// What the last restore or emptying left to explain, by clean-up.
+    pub fn returned(&self) -> Shared<Vec<Returned>> {
+        self.returned.get()
+    }
+
     /// Asks, then sends every file in the trash folders to the system's own trash.
     pub fn empty_trash(&self) {
-        let asked: Vec<_> = self
-            .batches
-            .with_untracked(|b| b.iter().map(|b| (b.id.clone(), in_trash(b))).collect());
-        let total: usize = asked.iter().map(|(_, files)| files.len()).sum();
+        let batches = self.batches.get_untracked();
+        let files: Vec<_> = batches.iter().flat_map(in_trash).collect();
+        let total = files.len();
         if total == 0 || self.is_moving_untracked() {
             return;
         }
-        let bin = if cfg!(windows) {
-            "the Recycle Bin"
-        } else {
-            "the system trash"
-        };
         let this = *self;
         self.task(async move {
             let sure = crate::ui::confirm(
-                format!("Send {} to {bin}?", format::plural(total, "file")),
+                format!("Send {} to {}?", format::plural(total, "file"), crate::format::SYSTEM_TRASH),
                 if cfg!(windows) {
-                    "Dupe can’t put them back after this, only the Recycle Bin can. Windows deletes files too large for it."
+                    "Dupe can’t put them back after this, only the Recycle Bin can. Windows asks you first about any file it would have to delete instead."
                 } else {
                     "Dupe can’t put them back after this, only the system trash can."
                 },
@@ -1150,41 +1161,35 @@ impl Store {
             if !sure || this.is_moving_untracked() {
                 return;
             }
+            this.notice.set(None);
             this.restoring.set(Some(Work { done: 0, total }));
-            let (mut done, mut left, mut no_bin) = (0, 0, 0);
-            for (id, files) in asked {
-                let mut sent = Vec::new();
-                for file in files {
-                    let asked = file.clone();
-                    if !blocking(move || recycle::keeps(&asked)).await.unwrap_or(false) {
-                        no_bin += 1;
-                    } else if let Err(error) = move_to_trash(file.clone()).await {
-                        log::error!("{}: {error}", file.display());
-                        left += 1;
-                    } else {
-                        sent.push(file);
+            let sent = recycle::send(files, move |done| {
+                this.restoring.set(Some(Work { done, total }));
+            })
+            .await;
+            let returned = batches.iter().filter_map(|b| Returned::not_sent(b, &sent));
+            let returned: Vec<_> = returned.collect();
+            let engine = this.engine();
+            let forgotten = blocking(move || {
+                let sent: HashSet<_> = sent.gone.into_iter().collect();
+                for batch in batches.iter() {
+                    let mut gone = in_trash(batch);
+                    gone.retain(|path| sent.contains(path));
+                    if let Err(error) = engine.forget(&batch.id, &gone) {
+                        log::error!("the record of moved files: {error}");
                     }
-                    done += 1;
-                    this.restoring.set(Some(Work { done, total }));
                 }
-                let engine = this.engine();
-                if let Ok(Err(error)) = blocking(move || engine.forget(&id, &sent)).await {
-                    log::error!("the record of moved files: {error}");
+                engine.batches()
+            })
+            .await;
+            batch(|| {
+                this.restoring.set(None);
+                this.returned.set(Shared::new(returned));
+                match forgotten {
+                    Ok(batches) => this.batches.set(Shared::new(batches)),
+                    Err(_) => this.reload_batches(),
                 }
-            }
-            this.restoring.set(None);
-            this.reload_batches();
-            if no_bin > 0 {
-                this.say(format!(
-                    "{} stayed in the trash folder: that drive has no Recycle Bin, so Windows would delete them for good. Delete them there yourself if you are sure.",
-                    format::plural(no_bin, "file")
-                ));
-            } else if left > 0 {
-                this.say(format!(
-                    "{} could not be sent to {bin} and stayed in the trash folder.",
-                    format::plural(left, "file")
-                ));
-            }
+            });
             this.close_if_asked();
         });
     }
@@ -1199,6 +1204,21 @@ impl Store {
                 log::error!("{label}: {error}");
                 this.say(format!(
                     "{label} could not be shown. It may have been moved."
+                ));
+            }
+        });
+    }
+
+    /// Opens a picture or a video in the program the system has for it, or a folder in Explorer.
+    pub fn open(&self, path: PathBuf) {
+        let this = *self;
+        let label = format::name(&path);
+        let opened = open_path(path);
+        self.task(async move {
+            if let Err(error) = opened.await {
+                log::error!("{label}: {error}");
+                this.say(format!(
+                    "{label} could not be opened. It may have been moved, or no program is set to open it."
                 ));
             }
         });

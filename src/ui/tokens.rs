@@ -183,6 +183,26 @@ pub trait Type: Styled {
 
 impl<S: Styled> Type for S {}
 
+/// A text that is there only while it says something. `look` styles it. An
+/// element with nothing in it still takes its gap in a row, and Wine's text
+/// layout crashes on it.
+pub fn text_if_any(
+    content: impl Fn() -> SharedString + 'static,
+    look: impl Fn(Text) -> Text + 'static,
+) -> impl IntoElement {
+    let content = computed(content);
+    when(
+        move || !content.with(|c| c.is_empty()),
+        move || look(text(move || or_blank(content.get()))),
+    )
+}
+
+/// `text`, or a space for one that has nothing to say on its way out: never
+/// an empty text element (see [`text_if_any`]).
+pub fn or_blank(text: SharedString) -> SharedString {
+    if text.is_empty() { " ".into() } else { text }
+}
+
 /// The focus ring, the same on everything: for `.focus_visible(focus_ring)`.
 pub fn focus_ring(s: StyleRefinement) -> StyleRefinement {
     s.outline(px(2.0))

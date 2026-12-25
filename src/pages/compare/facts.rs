@@ -1,6 +1,6 @@
 //! What the comparison says about copies and rules, in words.
 
-use std::rc::Rc;
+use std::{path::PathBuf, rc::Rc};
 
 use dupe_core::{
     FileId, Format, Group, GroupId, MatchLevel, MediaFile, MediaInfo, MediaKind, ScanReport, names,
@@ -106,6 +106,15 @@ impl Facts {
             what: format!("{what}, {} {many}", format::count(files.len())).into(),
             items,
         })
+    }
+
+    /// Names the copies by where they are now.
+    pub fn name_as(&mut self, path_of: impl Fn(FileId) -> Option<PathBuf>) {
+        let named = self.items.iter().map(|item| Item {
+            name: path_of(item.id).map_or(item.name.clone(), |path| format::name(&path).into()),
+            ..item.clone()
+        });
+        self.items = named.collect();
     }
 
     pub fn item(&self, id: FileId) -> Option<&Item> {

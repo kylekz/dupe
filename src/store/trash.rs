@@ -298,13 +298,15 @@ impl Store {
                 this.restoring.set(None);
                 match forgotten {
                     Ok((left, sent)) => {
-                        let returned = batches.iter().filter_map(|b| Returned::not_sent(b, &sent));
+                        let returned = left.iter().filter_map(|b| Returned::not_sent(b, &sent));
                         this.returned.set(Shared::new(returned.collect()));
                         this.set_batches(left);
                     }
-                    Err(_) => this.reload_batches(),
+                    Err(error) => log::error!("the record of moved files: {error}"),
                 }
             });
+            // And what cannot be listed: a drive may have gone away meanwhile.
+            this.reload_batches();
             this.previews.release();
             this.close_if_asked();
         });

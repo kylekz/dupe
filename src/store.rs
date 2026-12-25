@@ -7,6 +7,7 @@
 
 mod engine;
 mod planned;
+mod recycle;
 mod thumbs;
 
 use std::{
@@ -171,6 +172,13 @@ struct Scan {
     pace: Option<(Instant, usize)>,
 }
 
+/// Settings on their way to the disk: one write at a time, the newest of each folder.
+#[derive(Default)]
+struct Saving {
+    running: bool,
+    waiting: Vec<(PathBuf, FolderSettings)>,
+}
+
 /// The app's state: a `Copy` handle, held in context ([`store`]).
 #[derive(Clone, Copy)]
 pub struct Store {
@@ -184,7 +192,7 @@ pub struct Store {
 
     folder: Signal<PathBuf>,
     settings: Signal<FolderSettings>,
-    saving: Stored<Option<bool>>,
+    saving: Stored<Saving>,
 
     scan: Stored<Option<Scan>>,
     scanning: Signal<bool>,
@@ -192,6 +200,8 @@ pub struct Store {
     seconds_left: Signal<Option<u64>>,
 
     report: Signal<Option<Shared<ScanReport>>>,
+    /// The folder `report` is of, as the user chose it.
+    scanned: Stored<PathBuf>,
     picks: Signal<Shared<Picks>>,
     done: Signal<Shared<Done>>,
     planned: Signal<Shared<Planned>>,
@@ -236,12 +246,13 @@ impl Store {
             notice: signal(None),
             folder: signal(folder),
             settings: signal(settings),
-            saving: stored(None),
+            saving: stored(Saving::default()),
             scan: stored(None),
             scanning: signal(false),
             snapshot: signal(Snapshot::default()),
             seconds_left: signal(None),
             report: signal(None),
+            scanned: stored(PathBuf::new()),
             picks: signal(Shared::default()),
             done: signal(Shared::default()),
             planned: signal(Shared::default()),
@@ -287,12 +298,33 @@ impl Store {
         });
     }
 
-    /// From the trash folder or a comparison back to where the user was;
-    /// false on the other pages.
+    /// The setup of a new scan, or the scan that is running.
+    pub fn new_scan(&self) {
+        self.go(if self.scanning.get_untracked() {
+            Page::Scanning
+        } else {
+            Page::Start
+        });
+    }
+
+    /// Back to where the user was: from the trash folder, a comparison, or
+    /// the setup of another scan. False where there is nothing to go back to.
     pub fn go_back(&self) -> bool {
         match self.page.get_untracked() {
             Page::Compare(_) => self.page.set(Page::Review),
             Page::Trash => self.page.set(self.back.get_untracked()),
+            Page::Start if self.report.with_untracked(Option::is_some) => {
+                // The review is of the folder it scanned, with that folder's settings.
+                let scanned = self.scanned.get();
+                batch(|| {
+                    if self.folder.with_untracked(|f| *f != scanned) {
+                        self.settings.set(self.settings_of(&scanned));
+                        self.folder.set(scanned);
+                        self.replan();
+                    }
+                    self.page.set(Page::Review);
+                });
+            }
             _ => return false,
         }
         true
@@ -335,11 +367,19 @@ impl Store {
         }
         self.stop_scan();
         batch(|| {
-            self.settings.set(self.engine().settings_of(&folder));
+            self.settings.set(self.settings_of(&folder));
             self.folder.set(folder);
             self.notice.set(None);
             self.page.set(Page::Start);
         });
+    }
+
+    fn settings_of(&self, folder: &Path) -> FolderSettings {
+        let waiting = self.saving.with(|s| {
+            let mut waiting = s.waiting.iter();
+            waiting.find(|(f, _)| f == folder).map(|(_, s)| s.clone())
+        });
+        waiting.unwrap_or_else(|| self.engine().settings_of(folder))
     }
 
     /// Asks for a folder in the system's dialog, then [`choose`](Self::choose)s it.
@@ -407,32 +447,35 @@ impl Store {
         self.save();
     }
 
-    /// Writes the settings, one write at a time and always the newest.
+    /// Writes the folder's settings in the background.
     fn save(&self) {
-        // `Some(true)`: changed again while a write runs.
-        if self.saving.with(|s| s.replace(s.is_some())).is_some() {
+        let folder = self.folder.get_untracked();
+        let settings = self.settings.get_untracked();
+        let running = self.saving.with(|s| {
+            s.waiting.retain(|(f, _)| *f != folder);
+            s.waiting.push((folder, settings));
+            std::mem::replace(&mut s.running, true)
+        });
+        if running {
             return;
         }
         let this = *self;
         self.task(async move {
             loop {
+                let next = this.saving.with(|s| {
+                    s.running = !s.waiting.is_empty();
+                    s.running.then(|| s.waiting.remove(0))
+                });
+                let Some((folder, settings)) = next else {
+                    return;
+                };
                 let engine = this.engine();
-                let folder = this.folder.get_untracked();
-                let settings = this.settings.get_untracked();
                 let written = blocking(move || engine.remember(&folder, &settings)).await;
                 if let Ok(Err(error)) = written {
                     log::error!("settings: {error}");
                     this.say(
                         "Your settings could not be saved. They still apply until you close Dupe.",
                     );
-                }
-                let again = this.saving.with(|s| {
-                    let again = *s == Some(true);
-                    *s = again.then_some(false);
-                    again
-                });
-                if !again {
-                    break;
                 }
             }
         });
@@ -649,8 +692,11 @@ impl Store {
     /// Takes in a finished scan and shows its review.
     pub fn show(&self, report: ScanReport) {
         self.engine().disk_changed();
+        // A file may have changed since its preview was made.
+        self.previews.clear();
         let watching = matches!(self.page.get_untracked(), Page::Scanning | Page::Start);
         batch(|| {
+            self.scanned.replace(self.folder.get_untracked());
             self.report.set(Some(Shared::new(report)));
             self.picks.set(Shared::default());
             self.done.set(Shared::default());
@@ -1090,7 +1136,11 @@ impl Store {
         self.task(async move {
             let sure = crate::ui::confirm(
                 format!("Send {} to {bin}?", format::plural(total, "file")),
-                "Dupe can’t put them back after this. You can still restore them from there.",
+                if cfg!(windows) {
+                    "Dupe can’t put them back after this, only the Recycle Bin can. Windows deletes files too large for it."
+                } else {
+                    "Dupe can’t put them back after this, only the system trash can."
+                },
                 "Empty trash folder",
             )
             .await;
@@ -1098,16 +1148,18 @@ impl Store {
                 return;
             }
             this.restoring.set(Some(Work { done: 0, total }));
-            let (mut done, mut left) = (0, 0);
+            let (mut done, mut left, mut no_bin) = (0, 0, 0);
             for (id, files) in asked {
                 let mut sent = Vec::new();
                 for file in files {
-                    match move_to_trash(file.clone()).await {
-                        Ok(_) => sent.push(file),
-                        Err(error) => {
-                            log::error!("{}: {error}", file.display());
-                            left += 1;
-                        }
+                    let asked = file.clone();
+                    if !blocking(move || recycle::keeps(&asked)).await.unwrap_or(false) {
+                        no_bin += 1;
+                    } else if let Err(error) = move_to_trash(file.clone()).await {
+                        log::error!("{}: {error}", file.display());
+                        left += 1;
+                    } else {
+                        sent.push(file);
                     }
                     done += 1;
                     this.restoring.set(Some(Work { done, total }));
@@ -1119,7 +1171,12 @@ impl Store {
             }
             this.restoring.set(None);
             this.reload_batches();
-            if left > 0 {
+            if no_bin > 0 {
+                this.say(format!(
+                    "{} stayed in the trash folder: that drive has no Recycle Bin, so Windows would delete them for good. Delete them there yourself if you are sure.",
+                    format::plural(no_bin, "file")
+                ));
+            } else if left > 0 {
                 this.say(format!(
                     "{} could not be sent to {bin} and stayed in the trash folder.",
                     format::plural(left, "file")

@@ -53,7 +53,8 @@ pub fn Review() -> impl IntoElement {
                     .child(
                         button()
                             .label("New scan")
-                            .on_press(move || store.go(Page::Start)),
+                            .shortcut("mod+n")
+                            .on_press(move || store.new_scan()),
                     )
                     .child(trash_button(store)),
             ),
@@ -135,7 +136,7 @@ fn footer(store: Store) -> impl IntoElement {
                 .items_center()
                 .gap(px(10.0))
                 .child(text(what).semibold().flex_shrink(1.0))
-                .child(when(ready, move || place_popover(store))),
+                .child(when(ready, place_popover)),
             note,
         ))
         .child(when(
@@ -144,6 +145,7 @@ fn footer(store: Store) -> impl IntoElement {
                 [
                     button()
                         .label("Undo")
+                        .shortcut("mod+z")
                         .size(ButtonSize::Large)
                         .busy(move || store.restoring().is_some())
                         .on_press(move || store.undo()),
@@ -160,6 +162,7 @@ fn footer(store: Store) -> impl IntoElement {
             move || {
                 button()
                     .label(move || format!("Move {}", format::plural(moves(), "file")))
+                    .shortcut("mod+enter")
                     .variant(ButtonVariant::Primary)
                     .size(ButtonSize::Large)
                     .busy(move || store.moving().is_some())

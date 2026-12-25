@@ -19,30 +19,24 @@ pub struct CompareProps {
 pub fn Compare(props: CompareProps) -> impl IntoElement {
     let store = store();
     let group = props.group.get_untracked() as usize;
-    let first = store.report(|r| {
+    let about = store.report(|r| {
         let group = r.groups.get(group)?;
-        let file = r.files.get(*group.files.first()?)?;
-        Some((
-            group.level,
-            group.files.len(),
-            file.kind(),
-            file.rel.clone(),
-        ))
+        let names = group.files.iter().filter_map(|f| {
+            let stem = r.files.get(*f)?.rel.file_stem()?;
+            Some(stem.to_string_lossy().into_owned())
+        });
+        let kind = r.files.get(*group.files.first()?)?.kind();
+        let what = match (group.level, kind) {
+            (MatchLevel::Identical, _) => "Identical",
+            (MatchLevel::Resaved, MediaKind::Photo) => "Same picture",
+            (MatchLevel::Resaved, MediaKind::Video) => "Same video",
+            (MatchLevel::Similar, _) => "Similar shots",
+        };
+        // The shortest name is the one without a copy mark.
+        let name = names.min_by_key(String::len)?;
+        Some((name, format!("{what}, {} copies", group.files.len())))
     });
-    let (name, what) = match first.flatten() {
-        Some((level, copies, kind, rel)) => {
-            let what = match (level, kind) {
-                (MatchLevel::Identical, _) => "Identical",
-                (MatchLevel::Resaved, MediaKind::Photo) => "Same picture",
-                (MatchLevel::Resaved, MediaKind::Video) => "Same video",
-                (MatchLevel::Similar, _) => "Similar shots",
-            };
-            let stem = rel.file_stem().unwrap_or_default().to_string_lossy();
-            let what = format!("{what}, {copies} copies");
-            (stem.into_owned(), what)
-        }
-        None => Default::default(),
-    };
+    let (name, what) = about.flatten().unwrap_or_default();
     page(
         header_bar()
             .child(back_button(store, "All groups"))

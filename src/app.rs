@@ -22,7 +22,7 @@ pub fn App() -> impl IntoElement {
         .id("main")
         .title("Dupe")
         .default_size(size(px(1440.0), px(1000.0)))
-        .restore_bounds(true)
+        .restore_bounds(!cfg!(debug_assertions) || std::env::var_os("DUPE_DEMO").is_none())
         .attributes(move || attributes(store))
         .on_close_press(move |_| {
             if !untracked(|| store.may_close()) {
@@ -133,7 +133,7 @@ fn Shell() -> impl IntoElement {
 /// The main commands' keys. Each does what its button does.
 fn shortcuts(store: Store) {
     on_key("mod+o", move |_| store.browse());
-    on_key("mod+n", move |_| store.go(Page::Start));
+    on_key("mod+n", move |_| store.new_scan());
     on_key("mod+t", move |_| store.go(Page::Trash));
     on_key("mod+enter", move |_| match untracked(|| store.page()) {
         Page::Start => store.start_scan(),

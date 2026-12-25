@@ -76,6 +76,14 @@ impl Previews {
         preview.get()
     }
 
+    /// Forgets every preview: each is asked for again when it is next read.
+    pub(super) fn clear(&self) {
+        self.queue.with(|q| {
+            q.previews.clear();
+            q.waiting.clear();
+        });
+    }
+
     fn start(&self) {
         // Decoding is heavy: leave cores to the scan and to the UI.
         let most = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(1, 4));

@@ -34,14 +34,11 @@ pub struct ThumbProps {
 /// ([`badge`]) and [`KeepRing`] as siblings in a `relative()` box.
 #[component]
 pub fn Thumb(props: ThumbProps, _cx: Scope<NoEvent>) -> impl IntoElement {
-    let broken = signal(false);
-    let shown = computed(move || props.src.get().filter(|_| !props.failed.get()));
-    // A new file gets a new try.
-    effect(move || {
-        shown.with(|_| ());
-        broken.set(false);
-    });
-    let missing = move || props.failed.get() || broken.get();
+    // The file that did not load: another one gets its own try.
+    let broken = signal(None::<SharedString>);
+    let given = computed(move || props.src.get().filter(|_| !props.failed.get()));
+    let shown = computed(move || given.get().filter(|_| given.get() != broken.get()));
+    let missing = move || props.failed.get() || broken.with(Option::is_some);
     view()
         .overflow_hidden()
         .rounded(radius_picture)
@@ -49,7 +46,7 @@ pub fn Thumb(props: ThumbProps, _cx: Scope<NoEvent>) -> impl IntoElement {
         .accessibility_elements_hidden(true)
         .child(
             when(
-                move || shown.with(Option::is_some) && !broken.get(),
+                move || shown.with(Option::is_some),
                 move || {
                     image(move || {
                         nsh_core::element::ImageSrc::from(shown.get().unwrap_or_default())
@@ -63,7 +60,7 @@ pub fn Thumb(props: ThumbProps, _cx: Scope<NoEvent>) -> impl IntoElement {
                         }
                     })
                     .fade_duration(move || if reduce_motion() { 0.0 } else { INSTANT })
-                    .on_error(move |_: &str| broken.set(true))
+                    .on_error(move |_: &str| broken.set(given.get_untracked()))
                     .style_with(move |s| {
                         if props.dimmed.get() {
                             s.opacity(0.6)

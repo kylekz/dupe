@@ -1,0 +1,100 @@
+//! The app as a user goes through it, headless, on the demo's sample data.
+
+use std::{sync::Once, time::Duration};
+
+use nsh_core::{element::Root, prelude::*};
+use nsh_engine::EngineConfig;
+use nsh_testing::Headless;
+
+fn start() -> Headless {
+    static DEMO: Once = Once::new();
+    // Before any app starts, and never changed after.
+    DEMO.call_once(|| unsafe { std::env::set_var("DUPE_DEMO", "start") });
+    let tokens = nsh_base::tokens_of(Some(dupe::THEME)).expect("theme.json parses");
+    let root = Root::of::<dupe::App>().tokens(tokens);
+    let mut app = Headless::start(EngineConfig::new(root)).expect("the app starts");
+    app.set_viewport(size(px(960.0), px(640.0))).unwrap();
+    app.wait_for("role:button[Scan ~/Pictures]").unwrap();
+    app
+}
+
+/// Scans the sample folder and waits for its review.
+fn review() -> Headless {
+    let mut app = start();
+    app.press("role:button[Scan ~/Pictures]").unwrap();
+    app.wait_for_within("Move 10 files", Duration::from_secs(20))
+        .unwrap();
+    app
+}
+
+#[test]
+fn a_scan_shows_itself_and_opens_its_review() {
+    let mut app = start();
+    app.press("role:button[Scan ~/Pictures]").unwrap();
+    app.wait_for("Stop scan").unwrap();
+    app.wait_for_within("8 groups found in 11,380 files", Duration::from_secs(20))
+        .unwrap();
+    app.wait_for("157 MB").unwrap();
+    assert!(app.shows("1 group needs your pick and will stay where it is."));
+}
+
+#[test]
+fn a_stopped_scan_goes_back_to_the_start_and_stays_there() {
+    let mut app = start();
+    app.press("role:button[Scan ~/Pictures]").unwrap();
+    app.press("Stop scan").unwrap();
+    app.wait_for("role:button[Scan ~/Pictures]").unwrap();
+    app.wait(Duration::from_secs(6)).unwrap();
+    assert!(!app.shows("Stop scan"));
+    assert!(!app.shows("8 groups found in 11,380 files"));
+}
+
+#[test]
+fn files_move_come_back_and_move_again() {
+    let mut app = review();
+    app.press("Move 10 files").unwrap();
+    app.wait_for("10 files moved to ~/Pictures/!trash").unwrap();
+    assert!(!app.shows("Move 10 files"));
+    app.press("Undo").unwrap();
+    app.wait_for("Move 10 files").unwrap();
+    app.press("Move 10 files").unwrap();
+    app.wait_for("Open trash folder").unwrap();
+
+    app.press("Open trash folder").unwrap();
+    app.wait_for("10 files in the trash folder").unwrap();
+    app.press("Restore all 10").unwrap();
+    app.wait_for("0 files in the trash folder").unwrap();
+    app.press("All groups").unwrap();
+    app.wait_for("Move 10 files").unwrap();
+}
+
+#[test]
+fn the_trash_place_changes_from_the_footer_and_refuses_a_bad_name() {
+    let mut app = review();
+    app.press("Change…").unwrap();
+    app.press("Next to each file").unwrap();
+    app.wait_for("in 10 duplicates, going to !trash next to each file")
+        .unwrap();
+    app.clear("label:Folder name").unwrap();
+    app.type_text("label:Folder name", "a:b").unwrap();
+    app.wait_for("A folder name can’t hold :").unwrap();
+    assert!(app.shows("in 10 duplicates, going to a next to each file"));
+    app.press("Done").unwrap();
+}
+
+#[test]
+fn shortcuts_do_what_the_buttons_do() {
+    let mut app = start();
+    app.press_key("mod+t").unwrap();
+    app.wait_for("Trash folder").unwrap();
+    app.wait_for("0 files in the trash folder").unwrap();
+    app.back().unwrap();
+    app.wait_for("role:button[Scan ~/Pictures]").unwrap();
+    app.press_key("mod+enter").unwrap();
+    app.wait_for_within("Move 10 files", Duration::from_secs(20))
+        .unwrap();
+    app.press_key("mod+enter").unwrap();
+    app.wait_for("Undo").unwrap();
+    app.press_key("mod+z").unwrap();
+    app.wait_for("Move 10 files").unwrap();
+}

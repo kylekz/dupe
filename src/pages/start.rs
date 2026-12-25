@@ -1,6 +1,6 @@
 use nsh_core::prelude::*;
 
-use super::{spacer, trash_button};
+use super::{back_button, spacer, trash_button};
 use crate::{format, store::store, ui::*};
 
 /// Choosing a folder and what to look for.
@@ -10,6 +10,11 @@ pub fn Start() -> impl IntoElement {
     let folder = move || format::short(&store.folder());
     page(
         header_bar()
+            // A scan that was reviewed is still there.
+            .child(when(
+                move || store.has_report(),
+                move || back_button(store, "All groups"),
+            ))
             .child(wordmark())
             .child(spacer())
             .child(trash_button(store)),
@@ -23,6 +28,7 @@ pub fn Start() -> impl IntoElement {
                 .child(
                     button()
                         .label(move || format!("Scan {}", folder()))
+                        .shortcut("mod+enter")
                         .variant(ButtonVariant::Primary)
                         .size(ButtonSize::Large)
                         .on_press(move || store.start_scan()),

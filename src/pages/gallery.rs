@@ -45,7 +45,7 @@ pub fn Gallery() -> impl IntoElement {
                         .items_center()
                         .gap(px(10.0))
                         .child(text("in 10 duplicates, going to ~/Pictures/!trash").semibold())
-                        .child(place_popover(store)),
+                        .child(place_popover()),
                     "The footer, with a popover",
                 ))
                 .child(

@@ -76,11 +76,14 @@ impl Demo {
                 match page {
                     "compare" => store.go(Page::Compare(0)),
                     "trash" => store.go(Page::Trash),
-                    "moved" => effect(move || {
-                        if store.is_planned() && untracked(|| store.moved()).is_none() {
+                    "moved" => {
+                        spawn(async move {
+                            while !store.is_planned() {
+                                timer(Duration::from_millis(20)).await;
+                            }
                             store.move_files();
-                        }
-                    }),
+                        });
+                    }
                     _ => {}
                 }
             }

@@ -6,11 +6,7 @@ use std::path::{Path, PathBuf};
 use dupe_core::trash::TrashPlace;
 use nsh_core::prelude::*;
 
-use crate::{
-    format,
-    store::{Store, place_label},
-    ui::*,
-};
+use crate::{format, store::place_label, ui::*};
 
 /// The name a trash folder starts with.
 const DEFAULT_NAME: &str = "!trash";
@@ -50,14 +46,9 @@ pub fn PlacePicker(props: PlacePickerProps) -> impl IntoElement {
         kept.unwrap_or_else(|| DEFAULT_NAME.to_owned())
     };
     // The folder of its own, kept while another option is on.
-    let elsewhere = signal(store.setting(|s| {
-        match &s.trash {
-            TrashPlace::Folder { path } => path.clone(),
-            _ => dirs::picture_dir()
-                .or_else(dirs::home_dir)
-                .unwrap_or_default()
-                .join("Dupe trash"),
-        }
+    let elsewhere = signal(store.setting(|s| match &s.trash {
+        TrashPlace::Folder { path } => path.clone(),
+        _ => dirs::home_dir().unwrap_or_default().join("Dupe trash"),
     }));
     effect(move || {
         if let Some(path) = store.setting(|s| match &s.trash {
@@ -193,11 +184,12 @@ pub fn PlacePicker(props: PlacePickerProps) -> impl IntoElement {
 }
 
 /// The review's Change… button and what it opens.
-pub fn place_popover(store: Store) -> impl IntoElement {
-    let _ = store;
+pub fn place_popover() -> impl IntoElement {
     let open = signal(false);
     popover()
         .placement(Placement::Top)
+        // Clear of the footer it opens from.
+        .offset(px(24.0))
         .open(move || Some(open.get()))
         .on_open_change(move |e: &nsh_base::PopoverEvent| {
             if let nsh_base::PopoverEvent::OpenChange(next, _) = e {

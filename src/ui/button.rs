@@ -55,6 +55,9 @@ pub struct ButtonProps {
     pub expanded: Prop<Option<bool>>,
     /// What a screen reader says when the label alone is not enough ("Restore a.jpg").
     pub accessibility_label: Prop<Option<SharedString>>,
+    /// Keys that do the same (`"mod+n"`), shown as a hint under the pointer:
+    /// the page binds them. Read once, when the button is made.
+    pub shortcut: Prop<Option<SharedString>>,
 }
 
 /// The events of [`Button`].
@@ -119,6 +122,10 @@ pub fn Button(props: ButtonProps, cx: Scope<ButtonEvent>) -> impl IntoElement {
             move || props.icon.get_untracked().map(|name| icon(name, 16.0)),
         ))
         .child(text(props.label))
+        .when_some(props.shortcut.get_untracked(), |b, keys| {
+            let keys = SharedString::from(key_label(&keys));
+            b.tooltip(hint(move || keys.clone()))
+        })
 }
 
 /// The colors of `variant` at rest, hovered, pressed and disabled.

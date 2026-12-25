@@ -25,10 +25,11 @@ fn trash_button(store: Store) -> impl IntoElement {
     button()
         .label("Trash folder")
         .icon(IconName::Trash)
+        .shortcut("mod+t")
         .on_press(move || store.go(Page::Trash))
 }
 
-/// The header's way back from the trash folder or a comparison.
+/// The header's way back: from the trash folder, a comparison or a new scan.
 fn back_button(store: Store, label: impl IntoReactive<SharedString>) -> impl IntoElement {
     button()
         .label(Prop::from(label.into_reactive()))

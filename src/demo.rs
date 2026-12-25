@@ -406,8 +406,8 @@ pub fn thousands(groups: usize) -> ScanReport {
     many
 }
 
-/// The sample, and forty photos and videos that the backup of an old computer
-/// has again, folders and all.
+/// The sample, forty photos and videos that the backup of an old computer has
+/// again, folders and all, and a folder that would not open.
 fn backup() -> ScanReport {
     let mut report = report();
     let album = [
@@ -432,6 +432,10 @@ fn backup() -> ScanReport {
             files: vec![first, first + 1],
         });
     }
+    report.skipped = vec![Skipped {
+        path: report.root.join("Backup 2024").join("Locked"),
+        reason: SkipReason::UnreadableFolder,
+    }];
     report
 }
 

@@ -7,31 +7,17 @@ use nsh_core::{EllipsizeMode, prelude::*};
 
 use crate::{format, store::Store, ui::*};
 
-/// Why something was left out, in the order they are listed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Why {
-    /// A folder that could not be opened: nobody knows what is in it.
-    ClosedFolder,
-    ClosedFile,
-    InCloud,
-}
-
-impl Why {
-    const ALL: [Self; 3] = [Self::ClosedFolder, Self::ClosedFile, Self::InCloud];
-
-    fn of(skipped: &Skipped) -> Self {
-        match skipped.reason {
-            SkipReason::CloudOnly => Self::InCloud,
-            SkipReason::Unreadable if skipped.is_folder() => Self::ClosedFolder,
-            SkipReason::Unreadable => Self::ClosedFile,
-        }
-    }
-}
+/// In the order they are listed.
+const REASONS: [SkipReason; 3] = [
+    SkipReason::UnreadableFolder,
+    SkipReason::Unreadable,
+    SkipReason::CloudOnly,
+];
 
 /// `2 files couldn’t be opened and were skipped`; nothing when `skipped` is empty.
 pub(super) fn left_out_line(skipped: &[Skipped]) -> String {
     let [folders, files, cloud] =
-        Why::ALL.map(|why| skipped.iter().filter(|s| Why::of(s) == why).count());
+        REASONS.map(|reason| skipped.iter().filter(|s| s.reason == reason).count());
     let closed = files + folders;
     let were = if closed + cloud == 1 { "was" } else { "were" };
     let in_cloud = format!(
@@ -67,7 +53,7 @@ pub(super) struct LeftOut(Vec<Row>);
 
 #[derive(Debug, Clone, PartialEq)]
 enum Row {
-    Reason(Why, usize),
+    Reason(SkipReason, usize),
     /// A file or a folder.
     Path(SharedString),
 }
@@ -76,12 +62,11 @@ impl LeftOut {
     /// `skipped`, which a scan of `root` left out.
     pub(super) fn of(root: &Path, skipped: &[Skipped]) -> Self {
         let mut rows = Vec::new();
-        for why in Why::ALL {
-            let of_it = skipped.iter().filter(|s| Why::of(s) == why);
+        for reason in REASONS {
+            let of_it = skipped.iter().filter(|s| s.reason == reason);
             let mut paths: Vec<SharedString> = of_it
                 .map(|s| match s.path.strip_prefix(root) {
-                    // Without the separator at the end of a folder's.
-                    Ok(rel) => format::inside(root, rel.components().as_path()).into(),
+                    Ok(rel) => format::inside(root, rel).into(),
                     Err(_) => format::path(&s.path).into(),
                 })
                 .collect();
@@ -89,7 +74,7 @@ impl LeftOut {
                 continue;
             }
             paths.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
-            rows.push(Row::Reason(why, paths.len()));
+            rows.push(Row::Reason(reason, paths.len()));
             rows.extend(paths.into_iter().map(Row::Path));
         }
         Self(rows)
@@ -153,9 +138,9 @@ pub(super) fn left_out_dialog(store: Store, shown: Signal<Option<LeftOut>>) -> i
 }
 
 /// The heading over the paths of one reason, and what to do about it.
-fn heading(why: Why, count: usize) -> (String, &'static str) {
-    match why {
-        Why::ClosedFolder => (
+fn heading(reason: SkipReason, count: usize) -> (String, &'static str) {
+    match reason {
+        SkipReason::UnreadableFolder => (
             format!("{} couldn’t be opened", format::plural(count, "folder")),
             if cfg!(windows) {
                 "What is inside was not scanned. You may not have permission, or the name ends in a dot or a space, which Windows can’t open."
@@ -163,11 +148,11 @@ fn heading(why: Why, count: usize) -> (String, &'static str) {
                 "What is inside was not scanned. You may not have permission, or the drive may have stopped answering."
             },
         ),
-        Why::ClosedFile => (
+        SkipReason::Unreadable => (
             format!("{} couldn’t be opened", format::plural(count, "file")),
             "Another program may have them open, you may not have permission, or they are damaged or changed during the scan.",
         ),
-        Why::InCloud => (
+        SkipReason::CloudOnly => (
             format!("{} only in the cloud", format::plural(count, "file")),
             if cfg!(windows) {
                 "Reading them would download them. To include them, choose “Always keep on this device” for them in File Explorer, then scan again."
@@ -180,7 +165,7 @@ fn heading(why: Why, count: usize) -> (String, &'static str) {
 
 fn reason_row(row: Memo<Option<Row>>) -> impl IntoElement {
     let says = computed(move || match row.get() {
-        Some(Row::Reason(why, count)) => heading(why, count),
+        Some(Row::Reason(reason, count)) => heading(reason, count),
         _ => (" ".to_owned(), " "),
     });
     view()
@@ -200,16 +185,15 @@ mod tests {
 
     fn skipped(folders: usize, files: usize, cloud: usize) -> Vec<Skipped> {
         let root = Path::new("photos");
-        let folder = |n| Skipped::folder(&root.join(format!("{n}")));
-        let file = |reason| {
-            move |n| Skipped {
-                path: root.join(format!("{n}.jpg")),
+        let some = |count, end: &'static str, reason| {
+            (0..count).map(move |n| Skipped {
+                path: root.join(format!("{n}{end}")),
                 reason,
-            }
+            })
         };
-        let folders = (0..folders).map(folder);
-        let files = (0..files).map(file(SkipReason::Unreadable));
-        let cloud = (0..cloud).map(file(SkipReason::CloudOnly));
+        let folders = some(folders, "", SkipReason::UnreadableFolder);
+        let files = some(files, ".jpg", SkipReason::Unreadable);
+        let cloud = some(cloud, ".jpg", SkipReason::CloudOnly);
         files.chain(cloud).chain(folders).collect()
     }
 
@@ -248,17 +232,21 @@ mod tests {
         assert_eq!(
             left_out.0,
             [
-                Row::Reason(Why::ClosedFolder, 1),
+                Row::Reason(SkipReason::UnreadableFolder, 1),
                 Row::Path("0".into()),
-                Row::Reason(Why::ClosedFile, 1),
+                Row::Reason(SkipReason::Unreadable, 1),
                 Row::Path("0.jpg".into()),
-                Row::Reason(Why::InCloud, 2),
+                Row::Reason(SkipReason::CloudOnly, 2),
                 Row::Path("0.jpg".into()),
                 Row::Path("1.jpg".into()),
             ]
         );
         // The scanned folder itself, when it goes away during the scan.
-        let whole = LeftOut::of(root, &[Skipped::folder(root)]);
+        let whole = Skipped {
+            path: root.into(),
+            reason: SkipReason::UnreadableFolder,
+        };
+        let whole = LeftOut::of(root, &[whole]);
         assert_eq!(whole.0[1], Row::Path("photos".into()));
         assert_eq!(LeftOut::of(root, &[]), LeftOut::default());
     }

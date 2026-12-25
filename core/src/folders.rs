@@ -24,7 +24,8 @@ pub struct FolderTies {
 }
 
 /// Looks at the groups that `outcomes`, one for each group of `report`, leaves undecided.
-/// Takes about as long as making the plan did.
+/// Asks the rules again for each folder on the way to a copy, so it takes a few times as
+/// long as making the plan did: some 70 ms for 5,000 groups that all tie.
 pub fn folder_ties(report: &ScanReport, rules: &RuleSet, outcomes: &[Outcome]) -> FolderTies {
     let mut with = rules.clone();
     let in_use = with.order.contains(&Rule::PreferredFolder);

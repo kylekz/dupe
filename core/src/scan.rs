@@ -173,7 +173,10 @@ impl<'a> Walk<'a> {
 
     fn unreadable(&self, rel: &Path) -> Folder {
         Folder {
-            skipped: vec![Skipped::folder(&self.options.root.join(rel))],
+            skipped: vec![Skipped {
+                path: self.options.root.join(rel),
+                reason: SkipReason::UnreadableFolder,
+            }],
             ..Folder::default()
         }
     }
@@ -233,10 +236,7 @@ impl<'a> Walk<'a> {
             Ok(kind) if !kind.is_dir() && format.is_none() => return None,
             Ok(kind) => match entry.metadata() {
                 Ok(metadata) => (kind, metadata),
-                Err(_) if kind.is_dir() => {
-                    folder.skipped.push(Skipped::folder(&path));
-                    return None;
-                }
+                Err(_) if kind.is_dir() => return skip(SkipReason::UnreadableFolder),
                 Err(_) => return skip(SkipReason::Unreadable),
             },
             Err(_) if format.is_some() => return skip(SkipReason::Unreadable),
@@ -257,8 +257,7 @@ impl<'a> Walk<'a> {
             // Windows drops a dot or space from the end of a name, so this path could
             // lead to the folder next to it, whose files would seem to be there twice.
             if cfg!(windows) && name.to_string_lossy().ends_with(['.', ' ']) {
-                folder.skipped.push(Skipped::folder(&path));
-                return None;
+                return skip(SkipReason::UnreadableFolder);
             }
             folder.folders.push(rel);
             return None;

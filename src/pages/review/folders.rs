@@ -169,12 +169,20 @@ pub fn FolderPicker(cx: Scope<FolderPickerEvent>) -> impl IntoElement {
                 })
                 .collect()
         });
-        // Those that decide as many stay in order of path.
-        others.sort_by_key(|other| Reverse(other.decides));
+        // Of those that decide as many, a folder at the top comes before one deep in a
+        // backup. The rest stay in order of path.
+        others.sort_by_key(|other| {
+            let depth = other.folder.components().count();
+            (
+                Reverse(other.decides),
+                if other.decides > 0 { depth } else { 0 },
+            )
+        });
         Rc::new(others)
     });
     let (chosen_focus, others_focus) = (RowFocus::new(), RowFocus::new());
     let none_chosen = move || store.setting(|s| s.rules.preferred_folders.is_empty());
+    let idle = computed(move || !none_chosen() && !is_in_use(store));
     view()
         .w(|| px((380.0 * font_scale()).clamp(380.0, 520.0)))
         .gap(px(12.0))
@@ -211,7 +219,7 @@ pub fn FolderPicker(cx: Scope<FolderPickerEvent>) -> impl IntoElement {
             }),
         )
         .child(when(
-            move || !none_chosen() && !is_in_use(store),
+            move || idle.get(),
             move || {
                 view()
                     .flex_row()
@@ -278,7 +286,9 @@ pub fn FolderPicker(cx: Scope<FolderPickerEvent>) -> impl IntoElement {
                 .estimated_item_size(px(ROW))
                 .h(move || {
                     let all = others.with(|o| o.len()) as f32 * ROW * font_scale();
-                    px(all.min(LIST).min(window().height.0 * 0.3))
+                    // In the lowest window it all fits, with five folders chosen.
+                    let share = if idle.get() { 0.23 } else { 0.3 };
+                    px(all.min(LIST).min(window().height.0 * share))
                 })
                 .mx(px(-8.0))
             }),

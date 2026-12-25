@@ -1,10 +1,7 @@
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{path::PathBuf, time::Duration};
 
 use dupe_core::{
-    Format, MatchLevel, MediaKind, ScanReport, SkipReason, Skipped,
+    Format, MatchLevel, MediaKind, ScanReport,
     session::{GroupPreview, Stage},
 };
 use nsh_core::{
@@ -14,7 +11,11 @@ use nsh_core::{
     time::Instant,
 };
 
-use super::{NO_FFMPEG, back_keys, start::drop_box};
+use super::{
+    NO_FFMPEG, back_keys,
+    left_out::{LeftOut, left_out_dialog, left_out_line},
+    start::drop_box,
+};
 use crate::{
     format,
     store::{Page, Preview, STAGES, Store, store},
@@ -433,104 +434,16 @@ fn stages(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoElement {
         ))
 }
 
-/// The files a scan left out, taken when the user asks for them.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(super) struct LeftOut {
-    unreadable: Vec<SharedString>,
-    cloud: Vec<SharedString>,
-}
-
-impl LeftOut {
-    /// `files`, which a scan of `root` left out.
-    pub(super) fn of(root: &Path, files: &[Skipped]) -> Self {
-        let mut out = Self::default();
-        for file in files {
-            let path = file.path.strip_prefix(root).unwrap_or(&file.path);
-            let list = match file.reason {
-                SkipReason::Unreadable => &mut out.unreadable,
-                SkipReason::CloudOnly => &mut out.cloud,
-            };
-            list.push(format::path(path).into());
-        }
-        for files in [&mut out.unreadable, &mut out.cloud] {
-            files.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
-        }
-        out
-    }
-
-    /// What is at `row` of the list: a reason, or a file.
-    fn row(&self, row: usize) -> Row {
-        let parts = [
-            (SkipReason::Unreadable, &self.unreadable),
-            (SkipReason::CloudOnly, &self.cloud),
-        ];
-        let mut at = row;
-        for (reason, files) in parts.into_iter().filter(|(_, files)| !files.is_empty()) {
-            if at == 0 {
-                return Row::Reason(reason, files.len());
-            }
-            if let Some(file) = files.get(at - 1) {
-                return Row::File(file.clone());
-            }
-            at -= files.len() + 1;
-        }
-        Row::File(SharedString::default())
-    }
-
-    fn rows(&self) -> usize {
-        self.files() + self.reasons()
-    }
-
-    fn files(&self) -> usize {
-        self.unreadable.len() + self.cloud.len()
-    }
-
-    fn reasons(&self) -> usize {
-        usize::from(!self.unreadable.is_empty()) + usize::from(!self.cloud.is_empty())
-    }
-
-    /// How tall the list is: all of it, up to about a dozen files.
-    fn height(&self) -> f32 {
-        let all = self.files() as f32 * 26.0 + self.reasons() as f32 * 76.0;
-        (all * untracked(font_scale)).min(380.0)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum Row {
-    Reason(SkipReason, usize),
-    File(SharedString),
-}
-
-/// `2 files couldn’t be opened and were skipped`, for `all` files of which
-/// `cloud` are in the cloud only.
-pub(super) fn left_out_line(all: usize, cloud: usize) -> String {
-    let files = format::plural(all, "file");
-    let one = all == 1;
-    if cloud == 0 {
-        let were = if one { "was" } else { "were" };
-        format!("{files} couldn’t be opened and {were} skipped")
-    } else if cloud >= all {
-        let (are, were) = if one { ("is", "was") } else { ("are", "were") };
-        format!("{files} {are} only in the cloud and {were} skipped")
-    } else {
-        let cloud = format::count(cloud);
-        format!("{files} were skipped, {cloud} of them only in the cloud")
-    }
-}
-
+/// What was left out, in a line with the way to the list.
 fn left_out_row(
     store: Store,
     count: impl Fn() -> usize + Copy + 'static,
     skipped: Signal<Option<LeftOut>>,
 ) -> View {
     let label = computed(move || {
-        let all = count();
-        let in_cloud = store.left_out(|files| {
-            let cloud = files.iter().filter(|f| f.reason == SkipReason::CloudOnly);
-            cloud.count()
-        });
-        SharedString::from(left_out_line(all, in_cloud))
+        // The list itself is not tracked.
+        count();
+        SharedString::from(store.left_out(left_out_line))
     });
     row().child(text(label).flex_1().min_w(px(0.0))).child(
         button()
@@ -542,80 +455,6 @@ fn left_out_row(
                 skipped.set(Some(store.left_out(|files| LeftOut::of(&root, files))));
             }),
     )
-}
-
-/// The files left out, by reason: there can be thousands.
-pub(super) fn left_out_dialog(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoElement {
-    let row = move |at: usize| skipped.with(|s| s.as_ref().map(|s| s.row(at)));
-    dialog(
-        move || skipped.with(Option::is_some),
-        "Skipped files",
-        move || skipped.set(None),
-        move || {
-            let height = skipped.with_untracked(|s| s.as_ref().map_or(0.0, LeftOut::height));
-            let folder = untracked(|| store.folder_label());
-            [
-                text(format!("In {folder}. Dupe never moves a skipped file."))
-                    .text_color(muted)
-                    .into_element(),
-                list(
-                    move || skipped.with(|s| s.as_ref().map_or(0, LeftOut::rows)),
-                    move |at| {
-                        let row = computed(move || row(at.index()));
-                        view()
-                            .child(when(
-                                move || matches!(row.get(), Some(Row::Reason(..))),
-                                move || reason_row(row),
-                            ))
-                            .child(when(
-                                move || matches!(row.get(), Some(Row::File(_))),
-                                move || {
-                                    text(move || match row.get() {
-                                        Some(Row::File(path)) => path,
-                                        _ => " ".into(),
-                                    })
-                                    .type_small()
-                                    .py(px(4.0))
-                                    .truncate()
-                                    .text_overflow(EllipsizeMode::Head)
-                                },
-                            ))
-                    },
-                )
-                .estimated_item_size(px(26.0))
-                .h(px(height))
-                .flex_shrink(1.0)
-                .into_element(),
-            ]
-        },
-    )
-}
-
-fn reason_row(row: Memo<Option<Row>>) -> impl IntoElement {
-    let says = computed(move || match row.get() {
-        Some(Row::Reason(SkipReason::CloudOnly, n)) => (
-            format!("{} only in the cloud", format::plural(n, "file")),
-            if cfg!(windows) {
-                "Reading them would download them. To include them, choose “Always keep on this device” for them in File Explorer, then scan again."
-            } else {
-                "Reading them would download them. To include them, download them first, then scan again."
-            },
-        ),
-        Some(Row::Reason(SkipReason::Unreadable, n)) => (
-            format!("{} couldn’t be opened", format::plural(n, "file")),
-            "Another program may have them open, you may not have permission, or they are damaged or changed during the scan.",
-        ),
-        _ => (" ".to_owned(), " "),
-    });
-    view()
-        .py(px(8.0))
-        .gap(px(2.0))
-        .child(text(move || says.with(|s| s.0.clone())).semibold())
-        .child(
-            text(move || says.with(|s| s.1))
-                .type_small()
-                .text_color(muted),
-        )
 }
 
 /// What to say about a scan without duplicates: a title and a few lines.
@@ -751,51 +590,6 @@ mod tests {
             of("clip.MOV", 2, MatchLevel::Identical),
             "2 identical videos"
         );
-    }
-
-    #[test]
-    fn skipped_files_are_counted_by_reason() {
-        assert_eq!(
-            left_out_line(1, 0),
-            "1 file couldn’t be opened and was skipped"
-        );
-        assert_eq!(
-            left_out_line(2, 0),
-            "2 files couldn’t be opened and were skipped"
-        );
-        assert_eq!(
-            left_out_line(1204, 1204),
-            "1,204 files are only in the cloud and were skipped"
-        );
-        assert_eq!(
-            left_out_line(1206, 1204),
-            "1,206 files were skipped, 1,204 of them only in the cloud"
-        );
-    }
-
-    #[test]
-    fn skipped_files_are_listed_under_their_reason() {
-        let left_out = LeftOut {
-            unreadable: vec!["a.jpg".into()],
-            cloud: vec!["b.jpg".into(), "c.jpg".into()],
-        };
-        let rows: Vec<_> = (0..left_out.rows()).map(|at| left_out.row(at)).collect();
-        assert_eq!(
-            rows,
-            [
-                Row::Reason(SkipReason::Unreadable, 1),
-                Row::File("a.jpg".into()),
-                Row::Reason(SkipReason::CloudOnly, 2),
-                Row::File("b.jpg".into()),
-                Row::File("c.jpg".into()),
-            ]
-        );
-        let cloud = LeftOut {
-            unreadable: Vec::new(),
-            ..left_out
-        };
-        assert_eq!(cloud.rows(), 3);
-        assert_eq!(cloud.row(0), Row::Reason(SkipReason::CloudOnly, 2));
     }
 
     #[test]

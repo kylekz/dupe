@@ -1,6 +1,6 @@
 # Building a screen
 
-Start with `DUPE_DEMO=gallery cargo run`: it shows every control in every state. Then `DUPE_DEMO=review` (or `start`, `scanning`, `moved`, `stuck`, `thousands`, `none`, `compare`, `trash`, each with `,dark` or `,200%` for the text size if you like) opens the page you are on, with the design's sample data and no engine. The design's five screens are the reference for sizes and copy.
+Start with `DUPE_DEMO=gallery cargo run`: it shows every control in every state. Then `DUPE_DEMO=review` (or `start`, `scanning`, `moved`, `stuck`, `thousands`, `backup`, `none`, `compare`, `trash`, each with `,dark` or `,200%` for the text size if you like) opens the page you are on, with the design's sample data and no engine. The design's five screens are the reference for sizes and copy.
 
 A page is a component in `src/pages/`. It reads the store, builds from `ui`, and adds layout only. It never names a color, a radius, a font size or an `nsh_base` control. When something is missing, add it to `ui` first, and to the gallery.
 

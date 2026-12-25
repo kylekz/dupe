@@ -79,11 +79,7 @@ pub struct File {
     pub batch: String,
     pub entry: Entry,
     pub name: String,
-    /// The folder it was in.
     pub from: String,
-    /// The same in two parts: what may be cut off where there is no room for
-    /// all of it, and the folder's own name.
-    pub from_parts: (String, String),
     pub kept: String,
     pub why: Option<SharedString>,
 }
@@ -268,7 +264,6 @@ impl Listing {
             batch: batch.id.clone(),
             name: format::name(&entry.original),
             from: folder(&entry.original, &batch.root),
-            from_parts: folder_parts(&entry.original, &batch.root),
             kept: kept_instead(batch, entry),
             why: self.reasons.get(&entry.trashed).cloned(),
             entry: entry.clone(),
@@ -300,18 +295,6 @@ fn folder(path: &Path, root: &Path) -> String {
     match folder.strip_prefix(root) {
         Ok(rel) => format::inside(root, rel),
         Err(_) => format::path(folder),
-    }
-}
-
-/// [`folder`] as what is before the folder's own name, and that name with the
-/// separator before it: `Backup 2024/Camera` and `/2023-06 Roma`.
-fn folder_parts(path: &Path, root: &Path) -> (String, String) {
-    let whole = folder(path, root);
-    match whole.rfind(std::path::is_separator) {
-        Some(at) if at > 0 && at + 1 < whole.len() => {
-            (whole[..at].to_owned(), whole[at..].to_owned())
-        }
-        _ => (String::new(), whole),
     }
 }
 
@@ -630,26 +613,6 @@ mod tests {
         let (notes, files) = said(&["In use.", "Last.", "In use."]);
         assert_eq!(notes, [""; 0]);
         assert_eq!(files, ["In use.", "Last.", "In use.", ""]);
-    }
-
-    #[test]
-    fn a_folder_is_cut_before_its_own_name() {
-        let parts = |rel: &str| {
-            let rel: PathBuf = rel.split('/').collect();
-            let (outer, own) = folder_parts(&Path::new("/p").join(rel), Path::new("/p"));
-            (outer.replace('\\', "/"), own.replace('\\', "/"))
-        };
-        let of = |outer: &str, own: &str| (outer.to_owned(), own.to_owned());
-        assert_eq!(parts("a.jpg"), of("", "p"));
-        assert_eq!(parts("Camera/a.jpg"), of("", "Camera"));
-        assert_eq!(
-            parts("Backup 2024/old laptop/Camera/a.jpg"),
-            of("Backup 2024/old laptop", "/Camera")
-        );
-        // Not in the scanned folder.
-        let (_, own) = folder_parts(Path::new("/other/Camera/a.jpg"), Path::new("/p"));
-        assert_eq!(own.replace('\\', "/"), "/Camera");
-        assert_eq!(folder_parts(Path::new("/a.jpg"), Path::new("/p")).0, "");
     }
 
     #[test]

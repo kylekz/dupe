@@ -218,8 +218,14 @@ fn a_folder_that_cannot_be_read_is_reported_and_the_rest_is_listed() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     if is_locked {
         assert_eq!(names(&listing), ["a.jpg", "open/c.jpg"]);
-        assert_eq!(listing.skipped, [Skipped::folder(&locked)]);
-        assert!(listing.skipped[0].is_folder());
+        let reason = SkipReason::UnreadableFolder;
+        assert_eq!(
+            listing.skipped,
+            [Skipped {
+                path: locked,
+                reason
+            }]
+        );
         assert_eq!(progress.snapshot().skipped, 1);
         progress.left_out(|files| assert_eq!(files, listing.skipped));
         assert!(as_root.is_err());

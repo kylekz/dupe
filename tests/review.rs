@@ -293,6 +293,14 @@ fn a_backup_is_settled_by_the_folders_the_user_prefers() {
         id("label:/^Prefer / >> nth=0"),
         id("Prefer Backup 2024, decides 40 groups")
     );
+    let above = |app: &Headless, one: &str, other: &str| {
+        let top = |folder: &str| {
+            let row = format!("label:/^Prefer {folder}, decides/");
+            app.screen().layout(&row).unwrap().unwrap().bounds.top()
+        };
+        assert!(top(one) < top(other), "{one} is below {other}");
+    };
+    above(&app, "Camera", "Backup.*Camera");
     app.press("Prefer Camera, decides 22 groups").unwrap();
     app.wait_for("19 groups that need your pick differ only by folder.")
         .unwrap();
@@ -438,6 +446,17 @@ fn the_skipped_files_are_a_press_away() {
     assert!(app.shows("2 files only in the cloud"));
     let broken = Path::new("Downloads").join("broken.jpg");
     app.wait_for(&broken.display().to_string()).unwrap();
+}
+
+#[test]
+fn a_folder_that_would_not_open_is_called_a_folder() {
+    let mut app = open("backup", 1440.0, 1000.0);
+    app.wait_for("1 folder couldn’t be opened and was skipped.")
+        .unwrap();
+    app.press("Show the skipped files").unwrap();
+    app.wait_for("1 folder couldn’t be opened").unwrap();
+    let locked = Path::new("Backup 2024").join("Locked");
+    app.wait_for(&locked.display().to_string()).unwrap();
 }
 
 #[test]

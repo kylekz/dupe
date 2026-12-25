@@ -35,16 +35,16 @@ fn sending(total: usize) -> String {
     format!("Dupe can’t put {it} back after this, only {SYSTEM_TRASH} can.{asks}")
 }
 
-/// What it means to forget `files` files moved out of `folder`, or to it.
+/// What it means to forget `files` files of `folder`.
 fn forgetting(files: usize, folder: &Path) -> String {
     let folder = format::path(folder);
-    let (them, it) = if files == 1 {
-        ("The file in the trash folder is", "it")
+    let (what, them) = if files == 1 {
+        ("The file in that trash folder is", "it")
     } else {
-        ("The files in the trash folder are", "them")
+        ("The files in that trash folder are", "them")
     };
     format!(
-        "{them} not touched. Dupe will no longer list {it}, and can’t put {it} back if {folder} returns."
+        "{what} not touched. Dupe will no longer list {them}, and can’t put {them} back if {folder} returns."
     )
 }
 

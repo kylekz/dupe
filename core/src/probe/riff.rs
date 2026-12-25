@@ -143,10 +143,7 @@ fn stream_header(source: &mut Source, span: Span, info: &mut MediaInfo) -> Parse
             }
             b"strf" if stream.video => {
                 let size = super::bitmap_size(source, at)?;
-                // From tapes and discs, whose pixels are never square: stored like this, a
-                // picture is 4:3 or 16:9, and only the video itself says which. A copy that
-                // does say would seem to have more pixels.
-                if !matches!(size, (704 | 720, 480 | 576)) {
+                if !super::is_of_tv(size) {
                     super::set_size(info, Some(size), false);
                 }
             }

@@ -135,6 +135,8 @@ type Size = (u64, u64);
 
 struct Track {
     size: Size,
+    /// The shape of the pixels is nowhere to be found, and they may not be square.
+    is_vague: bool,
     sideways: bool,
     enabled: bool,
 }
@@ -172,7 +174,7 @@ fn movie(source: &mut Source, moov: Span, info: &mut MediaInfo) -> Parsed<()> {
     let shown = tracks
         .iter()
         .max_by_key(|track| (track.enabled, track.size.0.saturating_mul(track.size.1)));
-    if let Some(track) = shown {
+    if let Some(track) = shown.filter(|track| !track.is_vague) {
         super::set_size(info, Some(track.size), track.sideways != sideways);
     }
     if tolerate(is_converted(source, moov))? != Some(true) {
@@ -272,38 +274,37 @@ fn track(source: &mut Source, trak: Span) -> Parsed<Option<Track>> {
         u64::from(source.u16be(header + matrix + 36)?),
         u64::from(source.u16be(header + matrix + 40)?),
     );
-    let size = tolerate(coded_size(source, media, planned))?
-        .filter(|size| size.0 > 0 && size.1 > 0)
-        .unwrap_or(planned);
+    let (size, is_vague) = tolerate(coded_size(source, media, planned))?
+        .filter(|(size, _)| size.0 > 0 && size.1 > 0)
+        .unwrap_or((planned, false));
     Ok(Some(Track {
         size,
+        is_vague,
         sideways,
         enabled,
     }))
 }
 
-/// The size of the stored picture, with the pixels made square. Their shape is
-/// written down, or else follows from the size the track is `planned` to take up.
-fn coded_size(source: &mut Source, media: Span, planned: Size) -> Parsed<Size> {
+/// The size of the stored picture, with the pixels made square, and whether that is
+/// vague. Their shape is written down, or else follows from the size the track is
+/// `planned` to take up.
+fn coded_size(source: &mut Source, media: Span, planned: Size) -> Parsed<(Size, bool)> {
     const FIELDS: u64 = 78;
     let formats = find_path(source, media, &[b"minf", b"stbl", b"stsd"])?;
-    let Atom {
-        kind, body: format, ..
-    } = atom(source, formats.skip(8))?.ok_or(Stop::Damaged)?;
+    let format = atom(source, formats.skip(8))?.ok_or(Stop::Damaged)?.body;
     let size = (
         u64::from(source.u16be(format.start + 24)?),
         u64::from(source.u16be(format.start + 26)?),
     );
-    let pixel = match find(source, format.skip(FIELDS), b"pasp")? {
-        Some(shape) => (
+    if let Some(shape) = find(source, format.skip(FIELDS), b"pasp")? {
+        let pixel = (
             u64::from(source.u32be(shape.start)?),
             u64::from(source.u32be(shape.start + 4)?),
-        ),
-        // The codec of old phones has one shape only, which copies do write down.
-        None if &kind == b"s263" => (12, 11),
-        None => (planned.0 * size.1, planned.1 * size.0),
-    };
-    Ok(super::square_pixels(size, pixel))
+        );
+        return Ok((super::square_pixels(size, pixel), false));
+    }
+    let shown = super::square_pixels(size, (planned.0 * size.1, planned.1 * size.0));
+    Ok((shown, shown == size && super::is_of_tv(size)))
 }
 
 /// The notes phones leave in `moov/meta`: a list of values, each either under a

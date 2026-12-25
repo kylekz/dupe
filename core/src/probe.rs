@@ -135,6 +135,16 @@ fn square_pixels(size: (u64, u64), pixel: (u64, u64)) -> (u64, u64) {
     }
 }
 
+/// Whether a video is as large as one from a disc, a tape or an old phone. Their pixels
+/// are seldom square, and some files leave their shape to the video itself. The size as
+/// shown is then not known: a copy that does tell would seem to have more pixels.
+fn is_of_tv(size: (u64, u64)) -> bool {
+    matches!(
+        size,
+        (704 | 720, 480 | 576) | (352, 240 | 288) | (176, 144) | (128, 96)
+    )
+}
+
 /// Reads a JPEG up to its size, which comes after its notes.
 fn jpeg(source: &mut Source, info: &mut MediaInfo) -> Parsed<()> {
     let mut sideways = false;

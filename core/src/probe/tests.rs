@@ -144,25 +144,32 @@ fn canon_mp4_files_name_their_camera() {
     assert!(probe_bytes(file).has_camera);
 }
 
-/// A converter's copy says what shape its pixels have. Where the original does not,
-/// the copy must not seem to have more of them.
+/// A copy that says what shape its pixels have must not seem to have more of them than
+/// an original that does not.
 #[test]
-fn a_copy_does_not_gain_pixels_by_naming_their_shape() {
+fn a_size_is_left_open_when_pixels_may_not_be_square() {
     let after =
         |file: &[u8], name: &[u8; 4]| file.windows(4).rposition(|bytes| bytes == name).unwrap() + 4;
-    // A tape: 4:3 or 16:9, and only the video itself says which.
+    // A tape, 4:3 or 16:9.
     let mut tape = std::fs::read(sample("clip.avi")).unwrap();
     let at = after(&tape, b"strf") + 8;
     tape[at..at + 2].copy_from_slice(&720u16.to_le_bytes());
     tape[at + 4..at + 6].copy_from_slice(&576u16.to_le_bytes());
     assert_eq!(probe_bytes(tape).width, None);
-    // An old phone: always 12:11.
+
+    // An old phone.
     let mut phone = std::fs::read(sample("clip.mp4")).unwrap();
-    for (old, new) in [(b"avc1", b"s263"), (b"pasp", b"free")] {
-        let at = after(&phone, old);
-        phone[at - 4..at].copy_from_slice(new);
+    for at in [after(&phone, b"tkhd") + 77, after(&phone, b"avc1") + 25] {
+        phone[at] = 176;
     }
-    assert_eq!(probe_bytes(phone).width, Some(70));
+    let at = after(&phone, b"tkhd") + 81;
+    phone[at] = 144;
+    let at = after(&phone, b"avc1") + 27;
+    phone[at] = 144;
+    assert_eq!(probe_bytes(phone.clone()).width, Some(176));
+    let at = after(&phone, b"pasp");
+    phone[at - 4..at].copy_from_slice(b"free");
+    assert_eq!(probe_bytes(phone).width, None);
 }
 
 #[test]

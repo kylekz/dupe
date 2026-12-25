@@ -3,6 +3,7 @@
 //! files are made by the test itself, where it may.
 
 use std::{
+    ffi::OsStr,
     mem::zeroed,
     os::windows::{
         ffi::OsStrExt,
@@ -91,7 +92,7 @@ fn ask_unread(path: &Path, kept: &Path) -> MoveRequest {
         path: path.to_path_buf(),
         size: meta.len(),
         modified_ms: meta.modified().ok().map(disk::to_ms),
-        kept: kept.to_path_buf(),
+        ..ask(kept, kept)
     }
 }
 

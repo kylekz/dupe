@@ -129,6 +129,7 @@ impl Record {
                 kept,
                 state: EntryState::Planned,
                 seen,
+                sent: false,
             });
         }
     }
@@ -247,7 +248,7 @@ impl Run<'_> {
         }
         if disk::is_cloud_only(&now) {
             return Err(Trouble::Other(
-                "It is only in the cloud now. dupe leaves such files alone.".into(),
+                "It is only in the cloud now. Dupe leaves such files alone.".into(),
             ));
         }
         let now = disk::plain_file(kept).ok_or(Trouble::KeptMissing)?;

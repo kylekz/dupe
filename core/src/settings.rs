@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use crate::{
     MatchLevel,
     rules::{Rule, RuleSet},
-    trash::{TrashPlace, paths, read_whole, set_aside, write_whole},
+    trash::{TrashPlace, is_held, paths, read_whole, set_aside, write_whole},
 };
 
 #[cfg(test)]
@@ -61,13 +61,21 @@ impl Settings {
     /// by field. Whenever something in the file would not outlive the next
     /// [`save`](Self::save), a copy of it is kept beside it as `.bad`.
     pub fn load(file: &Path) -> Self {
+        Self::try_load(file).unwrap_or_default()
+    }
+
+    /// As [`load`](Self::load), with an error while another program holds the
+    /// file, as a backup does: what is in it is not known then, and saving
+    /// would lose it.
+    pub fn try_load(file: &Path) -> io::Result<Self> {
         let text = match read_whole(file) {
             Ok(text) => text,
+            Err(error) if is_held(&error) => return Err(error),
             Err(error) => {
                 if error.kind() != io::ErrorKind::NotFound {
                     set_aside(file, None);
                 }
-                return Self::default();
+                return Ok(Self::default());
             }
         };
         // Notepad puts a byte order mark in front.
@@ -80,7 +88,20 @@ impl Settings {
         if !serde_json::to_value(&settings).is_ok_and(|kept| has_all(&kept, &written)) {
             set_aside(file, Some(&text));
         }
-        settings
+        Ok(settings)
+    }
+
+    /// Keeps a copy of `file` beside it as `.bad`, for when what is saved next
+    /// was changed without having seen it.
+    pub fn keep_copy(file: &Path) {
+        if let Ok(text) = read_whole(file) {
+            set_aside(file, Some(&text));
+        }
+    }
+
+    /// Whether `folder` has settings of its own here.
+    pub fn knows(&self, folder: &Path) -> bool {
+        self.folders.contains_key(&paths::key(folder))
     }
 
     fn read(mut fields: Map<String, Value>) -> Self {

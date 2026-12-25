@@ -208,7 +208,7 @@ pub(super) fn trouble(error: &io::Error) -> Trouble {
 /// dupe moves nothing it cannot write down first.
 pub(super) fn no_record(error: &io::Error) -> Trouble {
     Trouble::Other(format!(
-        "dupe could not write its own record of the move. The system said: {error}"
+        "Dupe could not write its own record of the move. The system said: {error}"
     ))
 }
 
@@ -287,6 +287,11 @@ pub(crate) fn write_whole(file: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Reads one of dupe's own files, waiting a moment for a backup or antivirus to let go of it.
 pub(crate) fn read_whole(file: &Path) -> io::Result<Vec<u8>> {
     Patience::new().retry(|| fs::read(sys::real(file)))
+}
+
+/// Whether `error` says that another program has the file now.
+pub(crate) fn is_held(error: &io::Error) -> bool {
+    sys::is_busy(error)
 }
 
 /// Keeps what is in a settings file under another name, before the file is

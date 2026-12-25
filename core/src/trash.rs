@@ -12,7 +12,7 @@
 //! [`record`] is what dupe writes down.
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fmt, fs, io,
     path::{Path, PathBuf},
     thread,
@@ -327,9 +327,9 @@ impl Journal {
         Ok(())
     }
 
-    /// The trash folders in `root` with files in them, for
-    /// [`crate::scan::ScanOptions::exclude`]. Never `root` itself, and never one
-    /// with photos of the person's own in it.
+    /// What a scan of `root` leaves out ([`crate::scan::ScanOptions::exclude`]): the
+    /// trash folders in it with files in them. Never `root` itself. Where the person's
+    /// own photos are in one too, only the files that dupe put there.
     pub fn trash_folders(&self, root: &Path) -> Vec<PathBuf> {
         let records = record::load_all(&self.dir);
         let in_trash = record::in_trash(&records);
@@ -338,20 +338,26 @@ impl Journal {
         let in_root = |folder: &Path| {
             paths::inside(root, folder) || paths::inside(&real_root, &paths::resolved(folder))
         };
-        let mut seen = HashSet::new();
-        let mut folders = Vec::new();
+        // The folders seen, and whether to go by their files.
+        let mut seen = HashMap::new();
+        let mut found = Vec::new();
         for (record, entries) in records.iter().zip(&in_trash) {
             for entry in entries {
                 let (folder, _) = record.spot(&entry.original);
-                if seen.insert(paths::key(&folder))
-                    && in_root(&folder)
-                    && !has_others(&folder, &ours)
-                {
-                    folders.push(folder);
+                let by_file = *seen.entry(paths::key(&folder)).or_insert_with(|| {
+                    let is_in = in_root(&folder);
+                    let is_shared = is_in && has_others(&folder, &ours);
+                    if is_in && !is_shared {
+                        found.push(folder);
+                    }
+                    is_shared
+                });
+                if by_file {
+                    found.push(entry.trashed.clone());
                 }
             }
         }
-        folders
+        found
     }
 
     /// Whether there are photos or videos in `folder` that no clean-up on record
@@ -409,10 +415,17 @@ impl Journal {
     /// Clears up after a run that was cut short. Only call this with the lock.
     fn settle(&self) {
         disk::Mover::new(&self.dir).settle();
-        for mut record in record::load_all(&self.dir) {
+        let mut records = record::load_all(&self.dir);
+        // Before the records forget the files that did not get there.
+        let folders = record::one_file_per_folder(&records);
+        for record in &mut records {
             if record.settle() {
                 let _ = record.write(&self.dir);
             }
+        }
+        let made = record::made(&records);
+        for file in folders {
+            disk::remove_empty_folders(&file, &made);
         }
     }
 

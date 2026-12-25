@@ -350,7 +350,9 @@ fn photos_of_the_persons_own_are_not_left_out_of_scans() {
     };
     for place in [named, folder(&world.path("holiday"))] {
         let batch = run(&place);
-        assert_eq!(journal.trash_folders(world.root()), none, "{place:?}");
+        // Only the file that dupe put there.
+        let left_out = journal.trash_folders(world.root());
+        assert_eq!(left_out, trashed(&batch), "{place:?}");
         restore(&world, &batch);
     }
     assert!(own.exists());
@@ -359,7 +361,7 @@ fn photos_of_the_persons_own_are_not_left_out_of_scans() {
     let batch = run(&folder(&world.path("old")));
     assert_eq!(journal.trash_folders(world.root()), [world.path("old")]);
     world.write("old/2025/lake.JPG", "lake");
-    assert_eq!(journal.trash_folders(world.root()), none);
+    assert_eq!(journal.trash_folders(world.root()), trashed(&batch));
     restore(&world, &batch);
     assert_eq!(journal.trash_folders(world.root()), none);
 }

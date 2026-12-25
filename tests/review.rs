@@ -1,9 +1,6 @@
 //! The review's page, headless, on the demo's sample data.
 
-use std::{
-    sync::{Mutex, PoisonError},
-    time::{Duration, Instant},
-};
+use std::sync::{Mutex, PoisonError};
 
 use nsh_core::{
     element::Root,
@@ -147,6 +144,25 @@ fn a_pressed_frame_is_kept_instead_until_the_rules_are_asked_again() {
     app.wait_for(r"label:/^Keeping IMG_4410 \(1\).HEIC/")
         .unwrap();
     assert_eq!(count(&app, r"label:/^Use the rules for/"), 0);
+}
+
+#[test]
+fn the_menu_of_a_frame_keeps_more_than_one() {
+    let mut app = review();
+    app.right_click(r"label:/^Keep DSC_0871.jpg from To print/")
+        .unwrap();
+    app.choose_menu_item("Keep only this copy").unwrap();
+    app.wait_for("Move 11 files").unwrap();
+    app.right_click(r"label:/^Keep DSC_0871.jpg from Iceland 2023/")
+        .unwrap();
+    app.choose_menu_item("Keep this copy too").unwrap();
+    app.wait_for("Move 10 files").unwrap();
+    assert_eq!(count(&app, r"label:/^Keeping DSC_0871.jpg/"), 2);
+    app.right_click(r"label:/^Keeping DSC_0871.jpg from To print/")
+        .unwrap();
+    app.choose_menu_item("Don’t keep this copy").unwrap();
+    app.wait_for(r"label:/^Keep DSC_0871.jpg from To print/")
+        .unwrap();
 }
 
 #[test]
@@ -350,7 +366,7 @@ fn thousands_of_groups_are_a_screenful_at_a_time() {
 fn similar_shots_say_why_the_rules_do_not_decide() {
     let mut app = open("thousands", 1440.0, 1000.0);
     app.press("role:button[Needs your pick 1,177]").unwrap();
-    app.wait_for("text:/3 similar shots, not copies$/ >> nth=0")
+    app.wait_for("text:/Rules skip similar shots$/ >> nth=0")
         .unwrap();
     app.press(r"label:/^Keep IMG_4410-0008.jpg/").unwrap();
     app.wait_for("Undo your pick for IMG_4410-0008 (1).HEIC")

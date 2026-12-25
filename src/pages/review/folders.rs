@@ -122,7 +122,7 @@ pub fn FolderPicker(cx: Scope<FolderPickerEvent>) -> impl IntoElement {
     });
     let none_chosen = move || store.setting(|s| s.rules.preferred_folders.is_empty());
     view()
-        .w(px(380.0))
+        .w(|| px((380.0 * font_scale()).clamp(380.0, 520.0)))
         .gap(px(12.0))
         .child(
             view()

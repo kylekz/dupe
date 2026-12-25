@@ -412,7 +412,7 @@ fn headline(store: Store, group: GroupId, state: &GroupState, planned: bool) -> 
         None if !planned => (String::new(), what),
         None => {
             let why = if level == MatchLevel::Similar {
-                format!("{copies} similar shots, not copies")
+                "Rules skip similar shots".into()
             } else if store.setting(|s| s.rules.order.is_empty()) {
                 "No rule is in use".into()
             } else {

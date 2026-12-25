@@ -155,9 +155,17 @@ pub struct Journal {
 
 /// Held while files move, so that two windows never work at once.
 struct Lock {
-    _file: fs::File,
+    file: fs::File,
     /// False where the drive cannot lock: then nothing old is cleared up.
     alone: bool,
+}
+
+impl Drop for Lock {
+    /// Closing the file is not enough on Unix: an ffmpeg that is just being started holds
+    /// a copy of every open file for a moment, and the lock with it.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 impl Journal {
@@ -288,12 +296,12 @@ impl Journal {
             .open(self.dir.join("lock"))?;
         Ok(match file.try_lock() {
             Ok(()) => Some(Lock {
-                _file: file,
+                file,
                 alone: true,
             }),
             Err(fs::TryLockError::WouldBlock) => None,
             Err(fs::TryLockError::Error(_)) => Some(Lock {
-                _file: file,
+                file,
                 alone: false,
             }),
         })

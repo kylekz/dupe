@@ -1293,19 +1293,12 @@ impl Store {
                 let mut all = Report::default();
                 let mut returned = Vec::new();
                 for (id, files) in &asked {
-                    let report = engine.restore(id, files).unwrap_or_else(|error| {
-                        let failed = |f: &PathBuf| (f.clone(), Trouble::Other(error.to_string()));
-                        Report {
-                            failed: files.iter().map(failed).collect(),
-                            ..Report::default()
-                        }
-                    });
+                    let report = restore_in_steps(&*engine, id, files, &counted);
                     all.done.extend(report.done.iter().cloned());
                     all.elsewhere.extend(report.elsewhere.iter().cloned());
                     if let Some(batch) = recorded.iter().find(|b| b.id == *id) {
                         returned.push(Returned::restored(batch, report));
                     }
-                    counted.fetch_add(files.len(), Ordering::Relaxed);
                 }
                 engine.disk_changed();
                 (all, returned, engine.batches())
@@ -1565,6 +1558,44 @@ fn not_moved(error: &io::Error) -> String {
         io::ErrorKind::InvalidInput => format!("Nothing was moved. {error}"),
         _ => "Nothing was moved: Dupe could not write its own record of the move first.".into(),
     }
+}
+
+/// Restores `files` of one clean-up and counts them. The engine tells how far
+/// it is only by returning, and goes over its whole record each time: so few
+/// files at once while they are slow, and more and more while they are quick.
+fn restore_in_steps(
+    engine: &dyn Engine,
+    batch: &str,
+    mut files: &[PathBuf],
+    counted: &AtomicUsize,
+) -> Report {
+    let mut report = Report::default();
+    let mut step = 4;
+    while !files.is_empty() {
+        let (now, later) = files.split_at(step.min(files.len()));
+        let started = std::time::Instant::now();
+        match engine.restore(batch, now) {
+            Ok(part) => {
+                report.done.extend(part.done);
+                report.failed.extend(part.failed);
+                report.elsewhere.extend(part.elsewhere);
+            }
+            Err(error) => {
+                // It is about the record, not these files: the rest would fare no better.
+                let why = Trouble::Other(error.to_string());
+                let failed = files.iter().map(|file| (file.clone(), why.clone()));
+                report.failed.extend(failed);
+                counted.fetch_add(files.len(), Ordering::Relaxed);
+                break;
+            }
+        }
+        counted.fetch_add(now.len(), Ordering::Relaxed);
+        files = later;
+        if started.elapsed() < Duration::from_millis(500) {
+            step *= 4;
+        }
+    }
+    report
 }
 
 fn still_in_trash(batch: &Batch) -> impl Iterator<Item = &Entry> {

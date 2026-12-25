@@ -21,7 +21,12 @@ fn start() -> Headless {
     config.environment.idiom = Idiom::Desktop;
     let mut app = Headless::start(config).expect("the app starts");
     app.set_viewport(size(px(960.0), px(640.0))).unwrap();
-    app.wait_for("role:button[Scan ~/Pictures]").unwrap();
+    // It is on once the folder has been looked at.
+    let scan = "role:button[Scan ~/Pictures]";
+    app.wait_until("Scan on", Duration::from_secs(10), |s| {
+        s.enabled(scan) == Ok(true)
+    })
+    .unwrap();
     app
 }
 

@@ -52,9 +52,7 @@ pub fn Start() -> impl IntoElement {
                     )
                     .child(section("What counts as a duplicate?").child(levels(store)))
                     .child(kinds(store))
-                    .child(
-                        section("Where should duplicates go?").child(place_picker().wide(true)),
-                    ),
+                    .child(section("Where should duplicates go?").child(place_picker().wide(true))),
             ),
         ),
         Some(
@@ -89,7 +87,9 @@ fn missing(store: Store) -> Option<&'static str> {
     match store.folder_state() {
         FolderState::Problem(_) => Some("Choose a folder that can be read first."),
         FolderState::Asked { slow: true } => Some("Waiting for the folder."),
-        _ if !store.setting(|s| s.photos || s.videos) => Some("Choose photos, videos or both first."),
+        _ if !store.setting(|s| s.photos || s.videos) => {
+            Some("Choose photos, videos or both first.")
+        }
         _ if store.place_problem().is_some() => Some("Choose where duplicates can go first."),
         _ => None,
     }
@@ -126,7 +126,9 @@ fn folder_box(store: Store, dragging: Signal<bool>) -> impl IntoElement {
             Some(FolderProblem::Unreadable) => {
                 "Dupe can’t read this folder. Check that you may open it and that its drive is connected, or choose another one."
             }
-            None if slow() => "Waiting for this folder to answer. Network and sleeping drives can take a while.",
+            None if slow() => {
+                "Waiting for this folder to answer. Network and sleeping drives can take a while."
+            }
             None => "Drop another folder anywhere in this window to use it instead",
         }
     };

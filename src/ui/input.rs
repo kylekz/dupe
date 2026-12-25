@@ -46,7 +46,7 @@ pub fn TextInput(props: TextInputProps, cx: Scope<TextInputEvent>) -> impl IntoE
                 .readonly(props.disabled)
                 .on_change(move |text: &str| cx.emit(TextInputEvent::Change(text.to_owned())))
                 .on_submit(move |text: &str| cx.emit(TextInputEvent::Submit(text.to_owned())))
-                .h(px(34.0))
+                .h(|| px(34.0 * font_scale().max(1.0)))
                 .px(px(10.0))
                 .rounded(radius_control)
                 .border_1()

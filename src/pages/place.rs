@@ -50,9 +50,10 @@ pub fn PlacePicker(props: PlacePickerProps) -> impl IntoElement {
     let name = signal(untracked(|| {
         own_name().unwrap_or_else(|| store.trash_name().to_string())
     }));
-    let folder = signal(untracked(own_folder).unwrap_or_else(|| {
-        dirs::home_dir().unwrap_or_default().join("Dupe trash")
-    }));
+    let folder = signal(
+        untracked(own_folder)
+            .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("Dupe trash")),
+    );
     let place = move |at: usize| {
         let name = || own_name().unwrap_or_else(|| name.get());
         match at {

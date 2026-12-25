@@ -100,6 +100,20 @@ fn heading(label: impl IntoReactive<SharedString>) -> Text {
         .mb(px(6.0))
 }
 
+/// Whether the two lists stand under each other: large text needs the width.
+fn stacked() -> bool {
+    font_scale() > 1.3
+}
+
+/// One of the page's two lists.
+fn half() -> View {
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .gap(px(6.0))
+        .style_when(stacked, |s| s.flex_none())
+}
+
 /// A line of one of the page's two lists.
 fn row() -> View {
     view()
@@ -184,7 +198,7 @@ fn running(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoElement {
                 .flex_row()
                 .gap_x(px(56.0))
                 .gap_y(px(32.0))
-                .style_when(|| font_scale() > 1.3, |s| s.flex_col())
+                .style_when(stacked, |s| s.flex_col())
                 .child(groups(store))
                 .child(stages(store, skipped)),
         )
@@ -193,7 +207,7 @@ fn running(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoElement {
 /// How many pictures the strip holds, the one being read included.
 const PICTURES: usize = 4;
 /// How many places it has.
-const PLACES: usize = 7;
+const PLACES: u16 = 7;
 /// How long a picture stays before the strip moves on.
 const STAY: Duration = Duration::from_millis(1400);
 /// The previews' size: the review's cards use the same ones.
@@ -252,10 +266,11 @@ fn StripOfPictures() -> impl IntoElement {
         }
     };
     set_interval(Duration::from_millis(200), move || untracked(&move_on));
-    let place = || view().flex_1().aspect_ratio(1.5).min_w(px(0.0));
+    let place = || view().aspect_ratio(1.5);
     view()
         .element_ref(&row)
-        .flex_row()
+        .grid()
+        .grid_cols(PLACES)
         .gap(px(10.0))
         .p(px(12.0))
         .rounded(radius_strip)
@@ -280,7 +295,7 @@ fn StripOfPictures() -> impl IntoElement {
             },
         ))
         .child(each(
-            move || (shown.with(Vec::len)..PLACES).collect::<Vec<_>>(),
+            move || (shown.with(Vec::len)..usize::from(PLACES)).collect::<Vec<_>>(),
             |at: &usize| *at,
             move |at, _| {
                 place().rounded(radius_picture).bg(move || match at.get() {
@@ -301,10 +316,7 @@ fn groups(store: Store) -> impl IntoElement {
     let first = computed(move || {
         store.snapshot(|s| s.groups.iter().take(LISTED).cloned().collect::<Vec<_>>())
     });
-    view()
-        .flex_1()
-        .min_w(px(0.0))
-        .gap(px(6.0))
+    half()
         .child(heading(move || match count.get() {
             0 => "No groups yet".to_owned(),
             n => format!("{} so far", format::plural(n, "group")),
@@ -346,7 +358,10 @@ fn groups(store: Store) -> impl IntoElement {
             move || {
                 row().child(
                     text(move || {
-                        format!("and {} more", format::count(count.get().saturating_sub(LISTED)))
+                        format!(
+                            "and {} more",
+                            format::count(count.get().saturating_sub(LISTED))
+                        )
                     })
                     .text_color(muted),
                 )
@@ -389,10 +404,7 @@ fn stages(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoElement {
     });
     let now = computed(move || store.snapshot(|s| s.stage));
     let count = computed(move || store.snapshot(|s| s.skipped));
-    view()
-        .flex_1()
-        .min_w(px(0.0))
-        .gap(px(6.0))
+    half()
         .child(heading("Progress"))
         .children(steps.map(move |&(stage, label)| {
             let no_ffmpeg = move || stage == Stage::Videos && store.has_ffmpeg() == Some(false);
@@ -512,15 +524,13 @@ fn left_out_row(
         });
         SharedString::from(left_out_line(all, in_cloud))
     });
-    row()
-        .child(text(label).flex_1().min_w(px(0.0)))
-        .child(
-            button()
-                .label("Show")
-                .accessibility_label("Show the skipped files")
-                .size(ButtonSize::Small)
-                .on_press(move || skipped.set(Some(untracked(|| LeftOut::of(store))))),
-        )
+    row().child(text(label).flex_1().min_w(px(0.0))).child(
+        button()
+            .label("Show")
+            .accessibility_label("Show the skipped files")
+            .size(ButtonSize::Small)
+            .on_press(move || skipped.set(Some(untracked(|| LeftOut::of(store))))),
+    )
 }
 
 /// The files left out, by reason: there can be thousands.
@@ -678,9 +688,9 @@ fn found_nothing(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoEle
                 )
                 .child(
                     view().gap(px(6.0)).children(
-                        lines
-                            .into_iter()
-                            .map(|line| text(line).type_subheading().font_weight(FontWeight::NORMAL)),
+                        lines.into_iter().map(|line| {
+                            text(line).type_subheading().font_weight(FontWeight::NORMAL)
+                        }),
                     ),
                 ),
         )
@@ -702,15 +712,27 @@ mod tests {
                 level,
             })
         };
-        assert_eq!(of("a/DSC_0192.jpg", 3, MatchLevel::Identical), "3 identical");
+        assert_eq!(
+            of("a/DSC_0192.jpg", 3, MatchLevel::Identical),
+            "3 identical"
+        );
         assert_eq!(of("a/dunes.png", 2, MatchLevel::Resaved), "2 re-saved");
-        assert_eq!(of("clip.MOV", 2, MatchLevel::Identical), "2 identical videos");
+        assert_eq!(
+            of("clip.MOV", 2, MatchLevel::Identical),
+            "2 identical videos"
+        );
     }
 
     #[test]
     fn skipped_files_are_counted_by_reason() {
-        assert_eq!(left_out_line(1, 0), "1 file couldn’t be opened and was skipped");
-        assert_eq!(left_out_line(2, 0), "2 files couldn’t be opened and were skipped");
+        assert_eq!(
+            left_out_line(1, 0),
+            "1 file couldn’t be opened and was skipped"
+        );
+        assert_eq!(
+            left_out_line(2, 0),
+            "2 files couldn’t be opened and were skipped"
+        );
         assert_eq!(
             left_out_line(1204, 1204),
             "1,204 files are only in the cloud and were skipped"

@@ -8,10 +8,7 @@ use std::{
 };
 
 use dupe_core::trash::{PlaceProblem, TrashPlace};
-use nsh_core::{
-    element::desktop::current_window,
-    prelude::*,
-};
+use nsh_core::{element::desktop::current_window, prelude::*};
 
 use super::Store;
 
@@ -36,7 +33,9 @@ pub enum FolderProblem {
 pub enum FolderState {
     /// It was asked and has not answered; `slow` when it takes its time, as a
     /// network share can.
-    Asked { slow: bool },
+    Asked {
+        slow: bool,
+    },
     Ready,
     Problem(FolderProblem),
 }
@@ -153,7 +152,9 @@ impl Store {
     pub fn name_trash(&self, typed: &str) {
         if self.name_problem(typed).is_some() {
             let folder = self.folder.get_untracked();
-            self.ready.typed.set(Some((folder, typed.to_owned().into())));
+            self.ready
+                .typed
+                .set(Some((folder, typed.to_owned().into())));
             return;
         }
         batch(|| {

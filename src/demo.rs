@@ -393,7 +393,13 @@ fn no_duplicates(options: &ScanOptions, progress: &Progress) -> Result<ScanRepor
 fn many(progress: &Progress) -> Result<ScanReport, ScanError> {
     let end = half_way();
     let total = 100_000;
-    let in_folders = |n: usize| format!("Camera Roll/{}/{:02}/IMG_{n:05}.jpg", 2000 + n / 5000, n % 12);
+    let in_folders = |n: usize| {
+        format!(
+            "Camera Roll/{}/{:02}/IMG_{n:05}.jpg",
+            2000 + n / 5000,
+            n % 12
+        )
+    };
     for depth in 0..30 {
         std::thread::sleep(Duration::from_millis(100));
         progress.update(|s| s.current = Some(format!("Camera Roll/{}", 1990 + depth).into()));

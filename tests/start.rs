@@ -76,7 +76,8 @@ fn a_file_is_not_a_folder() {
     std::fs::write(&file, b"x").unwrap();
     let mut app = start();
     choose(&mut app, &file);
-    app.wait_for("text:/^This is a file, not a folder/").unwrap();
+    app.wait_for("text:/^This is a file, not a folder/")
+        .unwrap();
     assert_eq!(app.screen().enabled(SCAN), Ok(false));
 }
 
@@ -144,9 +145,9 @@ fn a_scan_shows_what_it_does_and_what_it_skipped() {
     app.press(SCAN).unwrap();
     app.wait_for("Looking for photos and videos").unwrap();
     app.wait_for("No groups yet").unwrap();
-    assert!(app.shows(
-        "The review opens by itself when the scan ends. Nothing moves until you say so."
-    ));
+    assert!(
+        app.shows("The review opens by itself when the scan ends. Nothing moves until you say so.")
+    );
     app.wait_for("Needs ffmpeg").unwrap();
     app.wait_for_within("text:/^Reading .* of 11,380 files$/", SOON)
         .unwrap();
@@ -215,8 +216,11 @@ fn a_folder_that_goes_away_during_the_scan_is_not_called_clean() {
     app.press(SCAN).unwrap();
     app.wait_for("Stop scan").unwrap();
     std::fs::remove_dir(&folder).unwrap();
-    app.wait_for_within("text:/^The scan stopped: .*Card can’t be read any more.$/", SOON)
-        .unwrap();
+    app.wait_for_within(
+        "text:/^The scan stopped: .*Card can’t be read any more.$/",
+        SOON,
+    )
+    .unwrap();
     app.wait_for("text:/^This folder isn’t there/").unwrap();
     assert!(!app.shows("No duplicates found"));
 }

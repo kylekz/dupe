@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use dupe_core::trash::TrashPlace;
-use nsh_core::{LiveRegion, prelude::*};
+use nsh_core::{LiveRegion, keymap::When, prelude::*};
 
 use crate::{
     format,
@@ -39,6 +39,17 @@ pub fn PlacePicker(props: PlacePickerProps) -> impl IntoElement {
     let store = store();
     store.keep_checking();
     let wide = props.wide.get_untracked();
+    // A field keeps Ctrl+Enter to itself unless it is bound like this. What is
+    // typed there may not be a name yet, and nothing is to go to the last one that was.
+    let always = KeyOptions {
+        when: When::Always,
+        ..KeyOptions::default()
+    };
+    on_key_with("mod+enter", always, move |_| {
+        if untracked(|| store.place_problem()).is_none() {
+            store.go_ahead();
+        }
+    });
     // What is being typed may not be a name yet when the user leaves. Its
     // first letters would be the setting: then it was not meant as one.
     let before = (store.folder(), store.trash_name());

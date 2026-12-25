@@ -125,7 +125,7 @@ impl Mark {
         if !meta.is_file() {
             return Err(changed());
         }
-        let identity = sys::identity(&sys::real(path)).ok().flatten();
+        let identity = file_number(path);
         #[cfg(test)]
         let identity = identity.filter(|_| super::tests::fault::has_numbers());
         Ok(Self {
@@ -152,6 +152,12 @@ impl Mark {
     pub fn is_not(&self, other: &Self) -> bool {
         self.number.is_some() && other.number.is_some() && !self.is(other)
     }
+}
+
+/// The drive a file is on and its number there, which all names of one file share.
+/// `None` when that cannot be told.
+pub(crate) fn file_number(path: &Path) -> Option<(u64, u128)> {
+    sys::identity(&sys::real(path)).ok().flatten()
 }
 
 /// Whether both paths lead to one file: a hard link, another case, a `subst` drive, a junction.

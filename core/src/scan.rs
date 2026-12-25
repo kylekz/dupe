@@ -1,7 +1,7 @@
 //! Finding the photos and videos in a folder.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::OsStr,
     fs::{self, Metadata},
     io,
@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Format, MatchLevel, MediaFile, MediaInfo, MediaKind, SkipReason, Skipped, probe,
     session::Progress,
-    trash::paths::{below, fold, key},
+    trash::{
+        file_number,
+        paths::{below, fold, key},
+    },
 };
 
 #[cfg(test)]
@@ -53,7 +56,8 @@ const LONGEST_LIVE_CLIP_MS: u64 = 5_000;
 ///
 /// [`Listing::skipped`] has the files and folders that could not be looked at.
 /// What is not for this scan is left out without a word: hidden and empty files
-/// too. Both lists are in order of path.
+/// too, and every further name of a file that has more than one. Both lists are in
+/// order of path.
 ///
 /// Meanwhile `progress` names the folder being read and counts what was skipped.
 /// Once it is cancelled, the listing is cut short.
@@ -90,6 +94,7 @@ pub fn list_media(options: &ScanOptions, progress: &Progress) -> io::Result<List
         progress.leave_out(listing.skipped[known..].iter().cloned());
     }
     listing.files.par_sort_unstable_by(|a, b| a.rel.cmp(&b.rel));
+    drop_other_names(&mut listing.files, progress);
     listing.skipped.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     Ok(listing)
 }
@@ -170,7 +175,7 @@ impl<'a> Walk<'a> {
         Folder {
             skipped: vec![Skipped {
                 path: self.options.root.join(rel),
-                reason: SkipReason::Unreadable,
+                reason: SkipReason::UnreadableFolder,
             }],
             ..Folder::default()
         }
@@ -231,6 +236,7 @@ impl<'a> Walk<'a> {
             Ok(kind) if !kind.is_dir() && format.is_none() => return None,
             Ok(kind) => match entry.metadata() {
                 Ok(metadata) => (kind, metadata),
+                Err(_) if kind.is_dir() => return skip(SkipReason::UnreadableFolder),
                 Err(_) => return skip(SkipReason::Unreadable),
             },
             Err(_) if format.is_some() => return skip(SkipReason::Unreadable),
@@ -251,7 +257,7 @@ impl<'a> Walk<'a> {
             // Windows drops a dot or space from the end of a name, so this path could
             // lead to the folder next to it, whose files would seem to be there twice.
             if cfg!(windows) && name.to_string_lossy().ends_with(['.', ' ']) {
-                return skip(SkipReason::Unreadable);
+                return skip(SkipReason::UnreadableFolder);
             }
             folder.folders.push(rel);
             return None;
@@ -324,6 +330,31 @@ impl<'a> Walk<'a> {
             })
             .collect();
     }
+}
+
+/// Leaves out all but the first name of a file with several (hard links). There is only
+/// one file, and moving one of its names away would free nothing.
+fn drop_other_names(files: &mut Vec<MediaFile>, progress: &Progress) {
+    let looks = |file: &MediaFile| (file.size, file.modified_ms);
+    let mut alike: HashMap<_, usize> = HashMap::new();
+    for file in &*files {
+        *alike.entry(looks(file)).or_default() += 1;
+    }
+    // Windows opens a file to tell its number, so only those are asked that can be one.
+    let numbers: Vec<_> = files
+        .par_iter()
+        .map(|file| {
+            let asked = alike[&looks(file)] > 1 && !progress.is_cancelled();
+            asked.then(|| file_number(&file.path)).flatten()
+        })
+        .collect();
+    let mut numbers = numbers.into_iter();
+    let mut seen = HashSet::new();
+    files.retain(|file| match numbers.next().flatten() {
+        // There are drives that give two files one number.
+        Some(number) => seen.insert((number, looks(file))),
+        None => true,
+    });
 }
 
 pub(crate) fn modified_ms(metadata: &Metadata) -> Option<i64> {

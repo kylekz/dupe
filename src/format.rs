@@ -144,6 +144,27 @@ pub fn shorten(name: &str, most: usize) -> String {
         .collect()
 }
 
+/// `path` where only what `fits` has room: `Backup 2024/…/2023-06 Rome`. The folders
+/// between the first and the last give way, then the first one, as the folders of a
+/// backup all begin alike. A last one that has no room by itself is left whole.
+pub fn shorten_path(path: &str, fits: impl Fn(&str) -> bool) -> String {
+    let last = path.rfind(std::path::is_separator).filter(|at| *at > 0);
+    let Some(last) = last.filter(|_| !fits(path)) else {
+        return path.to_owned();
+    };
+    let (outer, own) = path.split_at(last);
+    let folders = outer.match_indices(std::path::is_separator);
+    let folders: Vec<usize> = folders.map(|(at, _)| at + 1).collect();
+    let first = folders.first().map_or(outer, |end| &outer[..end - 1]);
+    // Two letters are the least that says something.
+    let letters = first.char_indices().map(|(at, _)| at).skip(2);
+    let letters: Vec<usize> = letters.collect();
+    let ends = folders.into_iter().rev().chain(letters.into_iter().rev());
+    ends.map(|end| format!("{}…{own}", &outer[..end]))
+        .find(|short| fits(short))
+        .unwrap_or_else(|| format!("…{own}"))
+}
+
 /// The year, month and day of a day counted from 1970-01-01.
 fn civil(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
@@ -266,6 +287,23 @@ mod tests {
             "Screenshot…1 (1).png"
         );
         assert_eq!(shorten("été à la plage.jpg", 9).chars().count(), 9);
+    }
+
+    #[test]
+    fn long_paths_keep_their_last_folder() {
+        let path = "Backup 2024/old laptop/Camera/2023-06 Rome";
+        let within = |most: usize| shorten_path(path, |short| short.chars().count() <= most);
+        assert_eq!(within(42), path);
+        assert_eq!(within(41), "Backup 2024/old laptop/…/2023-06 Rome");
+        assert_eq!(within(30), "Backup 2024/…/2023-06 Rome");
+        assert_eq!(within(22), "Backup 2…/2023-06 Rome");
+        assert_eq!(within(16), "Ba…/2023-06 Rome");
+        assert_eq!(within(15), "…/2023-06 Rome");
+        assert_eq!(within(3), "…/2023-06 Rome");
+        let one = |path: &str| shorten_path(path, |_| false);
+        assert_eq!(one("Screenshots"), "Screenshots");
+        assert_eq!(one("/photos"), "/photos");
+        assert_eq!(one("été/plage"), "…/plage");
     }
 
     #[test]

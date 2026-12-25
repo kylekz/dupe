@@ -3,6 +3,7 @@
 mod compare;
 #[cfg(debug_assertions)]
 mod gallery;
+mod left_out;
 mod place;
 mod review;
 mod scanning;

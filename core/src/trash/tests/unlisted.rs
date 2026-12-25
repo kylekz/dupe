@@ -69,6 +69,41 @@ fn what_is_gone_for_good_is_not_missed() {
 }
 
 #[test]
+fn a_folder_deleted_on_purpose_can_be_forgotten() {
+    let drive = tempfile::tempdir().unwrap();
+    let world = World::on(drive.path());
+    let (stick, trash) = (drive.path().join("stick"), drive.path().join("stick/trash"));
+    let kept = world.write("k.jpg", "one");
+    for place in [in_scanned(), beside(), folder(&trash)] {
+        let loser = ask(&world.write("a.jpg", "one"), &kept);
+        world.run(&place, &[loser]);
+    }
+    let journal = world.journal();
+    let elsewhere = drive.path().join("elsewhere");
+    fs::rename(world.root(), &elsewhere).unwrap();
+    fs::rename(&stick, drive.path().join("unplugged")).unwrap();
+    let away = || journal.unlisted().away;
+    let counts: Vec<_> = away().iter().map(|away| away.files).collect();
+    assert_eq!(counts, [1, 2]);
+
+    journal.forget_away(world.root()).unwrap();
+    assert_eq!(away().len(), 1);
+    assert_eq!(away()[0].folder, trash);
+    // It was somewhere else after all: its files are there, and dupe knows nothing of them.
+    let before = files(&elsewhere);
+    fs::rename(&elsewhere, world.root()).unwrap();
+    assert_eq!(world.files(), before);
+    assert_eq!(before.len(), 3);
+    assert_eq!(journal.batches(), []);
+
+    // One that is back in the meantime is not forgotten.
+    fs::rename(drive.path().join("unplugged"), &stick).unwrap();
+    journal.forget_away(&trash).unwrap();
+    assert_eq!(journal.batches().len(), 1);
+    assert_eq!(journal.unlisted(), Unlisted::default());
+}
+
+#[test]
 fn a_file_is_the_last_one_when_every_copy_kept_since_is_gone() {
     let world = World::new();
     let journal = world.journal();

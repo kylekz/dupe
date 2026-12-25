@@ -273,6 +273,65 @@ fn preferred_folders_are_chosen_and_ranked() {
         .unwrap();
 }
 
+#[test]
+fn a_backup_is_settled_by_the_folders_the_user_prefers() {
+    let mut app = open("backup", 1440.0, 1000.0);
+    app.wait_for("41 groups that need your pick differ only by folder.")
+        .unwrap();
+    assert_eq!(rules(&app)[5], "Preferred folder");
+    assert_eq!(count(&app, "Move Preferred folder up"), 0);
+    // Not where the groups it is about do not show.
+    app.press("role:button[Videos 11]").unwrap();
+    assert_eq!(count(&app, "text:/differ only by folder/"), 0);
+    app.press("role:button[Needs your pick 41]").unwrap();
+
+    app.press("Choose a folder…").unwrap();
+    app.wait_for("Folders with duplicates").unwrap();
+    // The one that decides most is on top.
+    let id = |selector: &str| app.screen().id(selector).unwrap();
+    assert_eq!(
+        id("label:/^Prefer / >> nth=0"),
+        id("Prefer Backup 2024, decides 40 groups")
+    );
+    let above = |app: &Headless, one: &str, other: &str| {
+        let top = |folder: &str| {
+            let row = format!("label:/^Prefer {folder}, decides/");
+            app.screen().layout(&row).unwrap().unwrap().bounds.top()
+        };
+        assert!(top(one) < top(other), "{one} is below {other}");
+    };
+    above(&app, "Camera", "Backup.*Camera");
+    app.press("Prefer Camera, decides 22 groups").unwrap();
+    app.wait_for("19 groups that need your pick differ only by folder.")
+        .unwrap();
+    // The rule is in use now, as the user chose a folder for it.
+    app.wait_for("Decides 22 groups").unwrap();
+    assert_eq!(count(&app, "Move Preferred folder up"), 1);
+    app.press("Prefer Phone, decides 9 groups").unwrap();
+    app.press("Prefer Videos, decides 9 groups").unwrap();
+    // The popover does not go away under the pointer.
+    app.wait_for("1 group that needs your pick differs only by folder.")
+        .unwrap();
+    app.press("Done").unwrap();
+    app.wait_for_gone("Choose a folder…", Duration::from_secs(5))
+        .unwrap();
+    app.wait_for("role:button[Needs your pick 1]").unwrap();
+}
+
+#[test]
+fn folders_chosen_before_are_used_again_from_the_line() {
+    let mut app = open("thousands", 1440.0, 1000.0);
+    app.wait_for("role:button[Needs your pick 1,177]").unwrap();
+    app.wait_for("text:/differ only by folder/").unwrap();
+    app.press("Choose a folder…").unwrap();
+    app.wait_for("text:/^This rule is not in use. It would decide/")
+        .unwrap();
+    app.press("Use the preferred folders").unwrap();
+    app.wait_for_gone("text:/^This rule is not in use/", Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(count(&app, "Move Preferred folder up"), 1);
+}
+
 /// Whether the keyboard's focus is on `selector`.
 fn is_focused(app: &Headless, selector: &str) -> bool {
     // The screen has no accessor for it, but says it when printed.
@@ -387,6 +446,17 @@ fn the_skipped_files_are_a_press_away() {
     assert!(app.shows("2 files only in the cloud"));
     let broken = Path::new("Downloads").join("broken.jpg");
     app.wait_for(&broken.display().to_string()).unwrap();
+}
+
+#[test]
+fn a_folder_that_would_not_open_is_called_a_folder() {
+    let mut app = open("backup", 1440.0, 1000.0);
+    app.wait_for("1 folder couldn’t be opened and was skipped.")
+        .unwrap();
+    app.press("Show the skipped files").unwrap();
+    app.wait_for("1 folder couldn’t be opened").unwrap();
+    let locked = Path::new("Backup 2024").join("Locked");
+    app.wait_for(&locked.display().to_string()).unwrap();
 }
 
 #[test]

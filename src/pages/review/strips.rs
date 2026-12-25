@@ -3,8 +3,7 @@
 use std::{rc::Rc, time::Duration};
 
 use dupe_core::{
-    FileId, GroupId, MatchLevel, MediaKind, ScanReport, SkipReason, rules::DecidedBy,
-    trash::Trouble,
+    FileId, GroupId, MatchLevel, MediaKind, ScanReport, rules::DecidedBy, trash::Trouble,
 };
 use nsh_core::{
     EllipsizeMode,
@@ -15,10 +14,11 @@ use nsh_core::{
 
 use super::{
     super::{
-        NO_FFMPEG, match_kind,
-        scanning::{LeftOut, left_out_dialog, left_out_line},
+        NO_FFMPEG,
+        left_out::{LeftOut, left_out_dialog, left_out_line},
+        match_kind,
     },
-    folders::folder_label,
+    folders::{folder_label, ties_line},
     rules::rule_name,
     sheet::{FRAME_GAP, Piece, Row, STRIP_GAP, STRIP_PADDING, Sheet},
 };
@@ -113,13 +113,19 @@ pub fn strips(store: Store, panel: Memo<f32>) -> impl IntoElement {
     // or little would be left to see them in.
     let low = computed(|| window().height.0 < 700.0 * font_scale());
     let empty = move || rows.with(|r| r.is_empty());
+    let choosing = signal(false);
+    let above = move || {
+        view().child(filters(store, choose)).child(
+            view()
+                .pl(px(LEFT))
+                .pr(px(RIGHT))
+                .child(ties_line(store, choosing)),
+        )
+    };
     view()
         .flex_1()
         .min_h(px(0.0))
-        .child(when(
-            move || !low.get() || empty(),
-            move || filters(store, choose),
-        ))
+        .child(when(move || !low.get() || empty(), above))
         .child(
             when(empty, move || nothing_here(store, choose)).otherwise(move || {
                 list(
@@ -136,11 +142,7 @@ pub fn strips(store: Store, panel: Memo<f32>) -> impl IntoElement {
                 // The outline of a group that needs a pick reaches 5 past its strip.
                 .content_padding_top(px(6.0))
                 .content_padding_bottom(px(8.0))
-                .header(
-                    view()
-                        .child(when(low, move || filters(store, choose)))
-                        .child(notes(store, skipped)),
-                )
+                .header(view().child(when(low, above)).child(notes(store, skipped)))
                 .flex_1()
                 .element_ref(&sheets)
             }),
@@ -222,18 +224,12 @@ fn nothing_here(store: Store, choose: impl Fn(Filter) + Copy + 'static) -> impl 
 fn notes(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoElement {
     let line = computed(move || {
         let line = store.report(|r| {
-            let cloud = r
-                .skipped
-                .iter()
-                .filter(|s| s.reason == SkipReason::CloudOnly);
-            let line = match r.skipped.len() {
-                0 => String::new(),
-                all => left_out_line(all, cloud.count()) + ".",
-            };
+            let line = left_out_line(&r.skipped);
             match (r.videos_need_ffmpeg, line.is_empty()) {
-                (false, _) => line,
+                (false, true) => line,
+                (false, false) => line + ".",
                 (true, true) => NO_FFMPEG.to_owned(),
-                (true, false) => format!("{line} {NO_FFMPEG}"),
+                (true, false) => format!("{line}. {NO_FFMPEG}"),
             }
         });
         line.unwrap_or_default()

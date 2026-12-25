@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashSet,
+    io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
@@ -9,7 +10,7 @@ use std::{
 
 use dupe_core::{
     rules::Outcome,
-    trash::{Batch, Entry, EntryState, Report, Trouble, Unlisted},
+    trash::{Away, Batch, Entry, EntryState, Report, Trouble, Unlisted},
 };
 use nsh_core::{element::desktop::current_window, prelude::*};
 
@@ -32,6 +33,19 @@ fn sending(total: usize) -> String {
         ""
     };
     format!("Dupe can’t put {it} back after this, only {SYSTEM_TRASH} can.{asks}")
+}
+
+/// What it means to forget `files` files of `folder`.
+fn forgetting(files: usize, folder: &Path) -> String {
+    let folder = format::path(folder);
+    let (what, them) = if files == 1 {
+        ("The file in that trash folder is", "it")
+    } else {
+        ("The files in that trash folder are", "them")
+    };
+    format!(
+        "{what} not touched. Dupe will no longer list {them}, and can’t put {them} back if {folder} returns."
+    )
 }
 
 impl Store {
@@ -308,6 +322,43 @@ impl Store {
             this.reload_batches();
             this.previews.release();
             this.close_if_asked();
+        });
+    }
+
+    /// Asks, then drops the record of the files in a folder that is not there:
+    /// it was deleted on purpose, and nobody misses them.
+    pub fn forget_away(&self, away: Away) {
+        if self.is_moving_untracked() || self.asking.get_untracked() {
+            return;
+        }
+        let Away { folder, files } = away;
+        let this = *self;
+        self.task(async move {
+            this.asking.set(true);
+            let sure = crate::ui::confirm(
+                format!("Forget {}?", format::plural(files, "moved file")),
+                forgetting(files, &folder),
+                "Forget",
+            )
+            .await;
+            this.asking.set(false);
+            if !sure || this.is_moving_untracked() {
+                return;
+            }
+            let engine = this.engine();
+            match blocking(move || engine.forget_away(&folder)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    log::error!("the record of moved files: {error}");
+                    this.say(match error.kind() {
+                        // Another window is at work, and it says so.
+                        io::ErrorKind::WouldBlock => error.to_string(),
+                        _ => "Dupe could not change its record of these files. Try again.".into(),
+                    });
+                }
+                Err(error) => log::error!("the record of moved files: {error}"),
+            }
+            this.reload_batches();
         });
     }
 

@@ -4,7 +4,7 @@ mod rows;
 
 use std::rc::Rc;
 
-use dupe_core::trash::EntryState;
+use dupe_core::trash::{Away, EntryState};
 use nsh_core::{LiveRegion, platform::HourCycle, prelude::*};
 
 use self::rows::{Corners, File, Listing, Row, trash_folder};
@@ -17,6 +17,8 @@ use crate::{
 
 /// The most the table gets, in a wide window.
 const TABLE_WIDTH: f32 = 1160.0;
+/// What is always left free beside it.
+const SIDE: f32 = 24.0;
 /// The shares of the table's columns: file, came from, kept instead, size, put back.
 const COLUMNS: [f32; 5] = [0.34, 0.17, 0.25, 0.11, 0.13];
 /// The same with large text, where names can be cut and a size cannot.
@@ -212,7 +214,7 @@ fn row(
     let corners = computed(move || listing.with(|l| l.corners(at.index())));
     view()
         .items_center()
-        .px(px(24.0))
+        .px(px(SIDE))
         .child(
             view()
                 .w_full()
@@ -383,6 +385,7 @@ fn note(
         _ => None,
     });
     let show = computed(move || note.with(|note| note.as_ref()?.show.clone()));
+    let forget = computed(move || note.with(|note| note.as_ref()?.forget.clone()));
     view()
         // A gap between the notes and the table.
         .style_with(move |s| s.pb(px(if corners.get().bottom { 14.0 } else { 0.0 })))
@@ -421,19 +424,52 @@ fn note(
                                 }
                             })
                     },
+                ))
+                .child(when(
+                    move || forget.with(Option::is_some),
+                    move || {
+                        button()
+                            .label("Forget…")
+                            .size(ButtonSize::Small)
+                            .accessibility_label(move || {
+                                let Away { folder, files } = forget.get()?;
+                                let files = format::plural(files, "moved file");
+                                Some(format!("Forget {files} of {}", format::path(&folder)).into())
+                            })
+                            .disabled(busy(store))
+                            .on_press(move || {
+                                if let Some(away) = forget.get_untracked() {
+                                    store.forget_away(away);
+                                }
+                            })
+                    },
                 )),
         )
 }
 
+/// The share of column `at`, and the room at each side of its cells.
+fn column(at: usize) -> (f32, f32) {
+    if font_scale() > 1.25 {
+        (LARGE_COLUMNS[at], 10.0)
+    } else {
+        (COLUMNS[at], 16.0)
+    }
+}
+
+/// How wide a text in column `at` can be.
+fn room(at: usize) -> f32 {
+    let (share, side) = column(at);
+    (window().width.0 - 2.0 * SIDE).min(TABLE_WIDTH) * share - 2.0 * side
+}
+
 /// A cell of column `at`.
 fn cell(at: usize) -> View {
-    let large = || font_scale() > 1.25;
     view()
-        .flex_grow(move || if large() { LARGE_COLUMNS } else { COLUMNS }[at])
+        .flex_grow(move || column(at).0)
         .flex_shrink(1.0)
         .basis(px(0.0))
         .min_w(px(0.0))
-        .px(move || px(if large() { 10.0 } else { 16.0 }))
+        .px(move || px(column(at).1))
         .when(at >= 3, |cell| cell.items_end())
 }
 
@@ -454,6 +490,30 @@ fn columns() -> impl IntoElement {
                 .role(AccessibilityRole::ColumnHeader)
                 .child(text(name).number_of_lines(1u32))
         }))
+}
+
+/// The folder a file was in, and its whole path as a hint.
+fn came_from(file: Memo<Option<File>>) -> View {
+    let from = computed(move || {
+        let from = file.with(|f| f.as_ref().map(|f| f.from.clone()));
+        SharedString::from(from.unwrap_or_default())
+    });
+    let short = computed(move || {
+        let font = format!("{}px system-ui", 14.0 * font_scale());
+        let room = room(1);
+        let short = format::shorten_path(&from.get(), |path| measure_text(&font, path).0 < room);
+        SharedString::from(short)
+    });
+    let whole = move || {
+        let folder = file.with(|f| Some(format::path(f.as_ref()?.entry.original.parent()?)));
+        or_blank(folder.unwrap_or_default().into())
+    };
+    cell(1).label(from).child(
+        text(move || or_blank(short.get()))
+            .number_of_lines(1u32)
+            .text_overflow(nsh_core::EllipsizeMode::Middle)
+            .tooltip(hint(whole)),
+    )
 }
 
 fn file(
@@ -535,7 +595,7 @@ fn file(
                         )),
                 ),
         )
-        .child(cell(1).child(text(read(|f| f.from.clone())).truncate()))
+        .child(came_from(file))
         .child(
             cell(2).child(
                 text(read(|f| f.kept.clone()))

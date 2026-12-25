@@ -1,6 +1,6 @@
 //! The trash folder's page, headless, on the demo's sample data.
 
-use std::sync::Once;
+use std::sync::{Mutex, PoisonError};
 
 use nsh_core::{
     element::Root,
@@ -12,15 +12,23 @@ use nsh_testing::Headless;
 
 /// The app with the sample's ten files in the trash folder.
 fn start() -> Headless {
-    static DEMO: Once = Once::new();
-    // Before any app starts, and never changed after.
-    DEMO.call_once(|| unsafe { std::env::set_var("DUPE_DEMO", "trash") });
+    open("trash")
+}
+
+/// The same as the demo `sample` has it.
+fn open(sample: &str) -> Headless {
+    static STARTING: Mutex<()> = Mutex::new(());
     let tokens = nsh_base::tokens_of(Some(dupe::THEME)).expect("theme.json parses");
     let mut config = EngineConfig::new(Root::of::<dupe::App>().tokens(tokens));
     config.environment.os = Os::Windows;
     config.environment.idiom = Idiom::Desktop;
     config.environment.file_requests = true;
+    let one = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+    // The app reads it as it starts, and one app starts at a time.
+    unsafe { std::env::set_var("DUPE_DEMO", sample) };
     let mut app = Headless::start(config).expect("the app starts");
+    app.wait_for("Trash folder").unwrap();
+    drop(one);
     app.set_viewport(size(px(1440.0), px(1000.0))).unwrap();
     app.wait_for("10 files in the trash folder").unwrap();
     app.wait_for("clip_0031 (1).mov").unwrap();
@@ -129,4 +137,40 @@ fn the_keyboard_restores_one_file_after_another() {
             .unwrap();
     }
     assert!(app.shows("DSC_0192 (1).jpg is back in Iceland 2023"));
+}
+
+/// A folder can be deleted on purpose. What was moved from it is then listed
+/// as missing until the user says that nobody misses it.
+#[test]
+fn a_folder_that_is_gone_for_good_can_be_forgotten() {
+    use nsh_testing::DialogAnswer;
+
+    let mut app = open("trash,unlisted");
+    let laptop = std::env::home_dir().unwrap();
+    let laptop = dupe::format::path(&laptop.join("Pictures").join("Old laptop"));
+    let missing = format!("214 moved files are not listed, because {laptop} isn’t there now.");
+    let missing = format!("{missing} Connect its drive, or put the folder back.");
+    let forget = format!("Forget 214 moved files of {laptop}");
+    app.wait_for(&missing).unwrap();
+    // The answer when a test says nothing is Cancel.
+    app.press(&forget).unwrap();
+    app.wait(std::time::Duration::from_millis(200)).unwrap();
+    assert!(app.shows(&missing));
+
+    app.on_dialog(|dialog| {
+        assert_eq!(dialog.title.as_deref(), Some("Forget 214 moved files?"));
+        let says = dialog.message.as_deref().unwrap_or_default();
+        assert!(says.contains("are not touched"), "{says}");
+        assert!(says.contains("will no longer list them"), "{says}");
+        DialogAnswer::Press("Forget".into())
+    });
+    app.press(&forget).unwrap();
+    app.wait_for_gone(&missing, std::time::Duration::from_secs(5))
+        .unwrap();
+    // The others stay, and so do the files that are here.
+    assert_eq!(
+        app.screen().count("label:/^Forget 1 moved file/").unwrap(),
+        1
+    );
+    assert!(app.shows("10 files in the trash folder"));
 }

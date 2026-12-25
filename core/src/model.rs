@@ -169,15 +169,18 @@ pub struct Group {
     pub files: Vec<FileId>,
 }
 
-/// Why a scan left a file out.
+/// Why a scan left something out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SkipReason {
-    /// It could not be opened or read.
+    /// A file that could not be opened or read.
     Unreadable,
-    /// It lives in the cloud only (OneDrive Files On-Demand); reading it would download it.
+    /// A folder that could not be opened, or not listed to its end.
+    UnreadableFolder,
+    /// A file that lives in the cloud only (OneDrive Files On-Demand); reading it would download it.
     CloudOnly,
 }
 
+/// A file or a folder that a scan left out.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Skipped {
     pub path: PathBuf,

@@ -7,6 +7,7 @@ use std::{
 
 use dupe_core::{
     FileId, GroupId, MatchLevel, MediaFile, MediaKind, ScanReport,
+    folders::folder_ties,
     rules::{Outcome, Rule},
 };
 use nsh_core::prelude::*;
@@ -92,7 +93,9 @@ impl Store {
         let this = *self;
         self.task(async move {
             let planned = blocking(move || {
-                Planned::new(engine.plan(&report, &rules, &picks), &report, &done)
+                let mut planned = Planned::new(engine.plan(&report, &rules, &picks), &report, &done);
+                planned.ties = folder_ties(&report, &rules, &planned.plan.outcomes);
+                planned
             })
             .await;
             // A newer change has its own plan coming.

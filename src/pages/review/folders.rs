@@ -1,6 +1,7 @@
 //! Choosing the folders of the "Preferred folder" rule, and their order.
 
 use std::{
+    cmp::Reverse,
     collections::BTreeMap,
     path::{Path, PathBuf},
     rc::Rc,
@@ -11,7 +12,7 @@ use nsh_core::{EllipsizeMode, prelude::*};
 
 use crate::{
     format,
-    store::{Store, store},
+    store::{Filter, Store, store},
     ui::*,
 };
 
@@ -54,12 +55,16 @@ fn chosen(store: Store) -> Vec<PathBuf> {
     store.setting(|s| s.rules.preferred_folders.clone())
 }
 
-/// Adds `folder` after the others. The first one puts the rule in use: that
-/// is what it is chosen for.
+fn is_in_use(store: Store) -> bool {
+    store.setting(|s| s.rules.order.contains(&Rule::PreferredFolder))
+}
+
+/// Adds `folder` after the others, and puts the rule in use: that is what it
+/// is chosen for.
 fn prefer(store: Store, folder: PathBuf) {
     store.change(|s| {
         let rules = &mut s.rules;
-        if rules.preferred_folders.is_empty() && !rules.order.contains(&Rule::PreferredFolder) {
+        if !rules.order.contains(&Rule::PreferredFolder) {
             rules.order.push(Rule::PreferredFolder);
         }
         if !rules.preferred_folders.contains(&folder) {
@@ -70,16 +75,64 @@ fn prefer(store: Store, folder: PathBuf) {
 
 /// "Choose…" on the rule's row, and what it opens.
 pub fn folders_popover() -> impl IntoElement {
-    let open = signal(false);
+    let choose = button()
+        .label("Choose…")
+        .accessibility_label("Choose preferred folders");
+    picker_popover(signal(false), Placement::Right, choose)
+}
+
+/// How many groups the line says something about: fewer are picked sooner than
+/// a folder is chosen.
+const WORTH_A_LINE: usize = 10;
+
+/// "724 groups that need your pick differ only by folder.", and the way to
+/// settle them. The owner holds `choosing`: the line stays while the popover it
+/// opens does, though each choice there leaves it less to say.
+pub fn ties_line(store: Store, choosing: Signal<bool>) -> impl IntoElement {
+    let ties = computed(move || store.plan(|p| p.ties.groups));
+    let shows = move || {
+        let here = matches!(store.filter(), Filter::All | Filter::NeedsPick);
+        choosing.get() || here && ties.get() >= WORTH_A_LINE
+    };
+    when(shows, move || {
+        view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(10.0))
+            .gap_y(px(4.0))
+            .pb(px(10.0))
+            .child(
+                text(move || match ties.get() {
+                    0 => "No group that needs your pick differs only by folder.".into(),
+                    1 => "1 group that needs your pick differs only by folder.".into(),
+                    n => format!(
+                        "{} that need your pick differ only by folder.",
+                        format::plural(n, "group")
+                    ),
+                })
+                .type_small()
+                .text_color(muted)
+                .flex_shrink(1.0),
+            )
+            .child(picker_popover(
+                choosing,
+                Placement::Bottom,
+                button().label("Choose a folder…"),
+            ))
+    })
+}
+
+/// `button`, and the popover with the folders that it opens.
+fn picker_popover(
+    open: Signal<bool>,
+    placement: Placement,
+    button: ButtonElement,
+) -> impl IntoElement {
     let inside = element_ref();
     popover(open, inside)
-        .placement(Placement::Right)
-        .trigger(
-            button()
-                .label("Choose…")
-                .accessibility_label("Choose preferred folders")
-                .size(ButtonSize::XSmall),
-        )
+        .placement(placement)
+        .trigger(button.size(ButtonSize::XSmall))
         .child(
             popover_panel(inside, "Preferred folders")
                 .child(folder_picker().on_done(move || open.set(false))),
@@ -98,22 +151,38 @@ pub fn FolderPicker(cx: Scope<FolderPickerEvent>) -> impl IntoElement {
     let store = store();
     let all = computed(move || Rc::new(store.report(folders_in).unwrap_or_default()));
     let typed = signal(SharedString::default());
+    let ties = computed(move || store.plan(|p| Rc::new(p.ties.clone())));
     let others = computed(move || {
         let (chosen, typed) = (chosen(store), typed.get().trim().to_lowercase());
-        let others: Vec<_> = all.with(|all| {
+        let decides = |folder: &PathBuf| ties.with(|t| t.folders.get(folder).copied());
+        let mut others: Vec<_> = all.with(|all| {
             all.iter()
                 .filter(|(folder, _)| {
                     !chosen.contains(folder)
                         && (typed.is_empty()
                             || folder_label(store, folder).to_lowercase().contains(&typed))
                 })
-                .cloned()
+                .map(|(folder, files)| Other {
+                    decides: decides(folder).unwrap_or(0),
+                    folder: folder.clone(),
+                    files: *files,
+                })
                 .collect()
+        });
+        // Of those that decide as many, a folder at the top comes before one deep in a
+        // backup. The rest stay in order of path.
+        others.sort_by_key(|other| {
+            let depth = other.folder.components().count();
+            (
+                Reverse(other.decides),
+                if other.decides > 0 { depth } else { 0 },
+            )
         });
         Rc::new(others)
     });
     let (chosen_focus, others_focus) = (RowFocus::new(), RowFocus::new());
     let none_chosen = move || store.setting(|s| s.rules.preferred_folders.is_empty());
+    let idle = computed(move || !none_chosen() && !is_in_use(store));
     view()
         .w(|| px((380.0 * font_scale()).clamp(380.0, 520.0)))
         .gap(px(12.0))
@@ -149,6 +218,33 @@ pub fn FolderPicker(cx: Scope<FolderPickerEvent>) -> impl IntoElement {
                     ))
             }),
         )
+        .child(when(
+            move || idle.get(),
+            move || {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        text(move || match ties.with(|t| t.chosen) {
+                            0 => "This rule is not in use.".into(),
+                            n => format!(
+                                "This rule is not in use. It would decide {}.",
+                                format::plural(n, "group")
+                            ),
+                        })
+                        .type_small()
+                        .flex_1(),
+                    )
+                    .child(
+                        button()
+                            .label("Use it")
+                            .accessibility_label("Use the preferred folders")
+                            .size(ButtonSize::XSmall)
+                            .on_press(move || store.use_rule(Rule::PreferredFolder, true)),
+                    )
+            },
+        ))
         .child(
             text("Folders with duplicates")
                 .type_small()
@@ -186,11 +282,13 @@ pub fn FolderPicker(cx: Scope<FolderPickerEvent>) -> impl IntoElement {
                     move || others.with(|o| o.len()),
                     move |at| other_row(store, others, at, others_focus),
                 )
-                .key_at(move |i| others.with(|o| o.get(i).map(|(folder, _)| folder.clone())))
+                .key_at(move |i| others.with(|o| o.get(i).map(|other| other.folder.clone())))
                 .estimated_item_size(px(ROW))
                 .h(move || {
                     let all = others.with(|o| o.len()) as f32 * ROW * font_scale();
-                    px(all.min(LIST).min(window().height.0 * 0.3))
+                    // In the lowest window it all fits, with five folders chosen.
+                    let share = if idle.get() { 0.23 } else { 0.3 };
+                    px(all.min(LIST).min(window().height.0 * share))
                 })
                 .mx(px(-8.0))
             }),
@@ -295,9 +393,28 @@ fn last_or(at: usize, count: usize) -> Option<usize> {
     Some(at.min(count.checked_sub(1)?))
 }
 
+/// A folder to choose.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Other {
+    folder: PathBuf,
+    files: usize,
+    /// How many of the groups that need a pick it would decide.
+    decides: usize,
+}
+
+impl Other {
+    /// `Decides 412 groups`, or `5 files` where it decides none.
+    fn says(&self) -> String {
+        match self.decides {
+            0 => format::plural(self.files, "file"),
+            n => format!("Decides {}", format::plural(n, "group")),
+        }
+    }
+}
+
 fn other_row(
     store: Store,
-    others: Memo<Rc<Vec<(PathBuf, usize)>>>,
+    others: Memo<Rc<Vec<Other>>>,
     at: Position,
     focus: RowFocus,
 ) -> impl IntoElement {
@@ -306,7 +423,7 @@ fn other_row(
             .with(|o| o.get(at.index()).cloned())
             .unwrap_or_default()
     });
-    let copies = move || format::plural(row.with(|r| r.1), "file");
+    let decides = computed(move || row.with(|r| r.decides > 0));
     let one = OnePress::new();
     let own = element_ref();
     let heir = move |gone| last_or(gone, others.with(|o| o.len()));
@@ -315,24 +432,25 @@ fn other_row(
         .element_ref(&own)
         .h(move || px(ROW * font_scale()))
         .accessibility_label(move || {
-            let folder = row.with(|r| folder_label(store, &r.0));
-            Some(format!("Prefer {folder}, {}", copies()).into())
+            let (folder, says) =
+                row.with(|r| (folder_label(store, &r.folder), r.says().to_lowercase()));
+            Some(format!("Prefer {folder}, {says}").into())
         })
         .on_mouse_up(move |e: &MouseEvent| one.released(e))
         .on_press(move || {
             // The next folder comes under the pointer when this one leaves.
-            let folder = row.with_untracked(|r| r.0.clone());
+            let folder = row.with_untracked(|r| r.folder.clone());
             if one.takes(folder.display().to_string().into()) {
                 leave();
                 prefer(store, folder);
             }
         })
         .child(icon(IconName::Folder, 16.0))
-        .child(folder_text(store, move || row.with(|r| r.0.clone())).flex_1())
+        .child(folder_text(store, move || row.with(|r| r.folder.clone())).flex_1())
         .child(
-            text(copies)
+            text(move || row.with(Other::says))
                 .type_small()
-                .text_color(muted)
+                .text_color(move || if decides.get() { ink() } else { muted() })
                 .tabular_nums()
                 .flex_none(),
         )

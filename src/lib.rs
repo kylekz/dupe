@@ -1,53 +1,22 @@
-//! The app's Rust UI: its root component, which `nsh run`, `nsh package`
-//! and `cargo run` mount.
+//! The app: its window, its state and its screens. The engine is `dupe_core`.
 
-use nsh_base::theme;
-use nsh_core::element::desktop::window as app_window;
+mod app;
+#[cfg(debug_assertions)]
+pub mod demo;
+pub mod format;
+mod pages;
+pub mod store;
+pub mod ui;
+
 use nsh_core::prelude::*;
 
-/// The app's UI set (`nsh.json` `"rust"`): what a TSX entry may import from
-/// `dupe/native` (`README.md`, "Adding a TSX entry").
+pub use app::App;
+
+/// The app's colors and radii (`nsh.json` names the same file).
+pub const THEME: &str = include_str!("../theme.json");
+
+/// The app's UI set, which `nsh run` and `nsh package` read.
 #[native_module("dupe/native")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();
-}
-
-/// The application's root component: the first window's content on the
-/// desktops, the app's screen off them.
-#[component]
-pub fn App() -> impl IntoElement {
-    let count = signal(0_u32);
-    let content = move || {
-        view()
-            .flex_1()
-            .bg(move || theme().background)
-            .text_color(move || theme().foreground)
-            .child(
-                view().flex_1().p_safe_area().child(
-                    view()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .gap_4()
-                        .child(text(move || format!("Count: {}", count.get())).text_size(px(28.0)))
-                        .child(
-                            view()
-                                .px_5()
-                                .py_3()
-                                .rounded(px(10.0))
-                                .bg(move || theme().primary)
-                                .active(|s| s.opacity(0.6))
-                                .on_press(move || count.update(|value| *value += 1))
-                                .child(
-                                    text("Tap")
-                                        .text_size(px(17.0))
-                                        .text_color(move || theme().primary_foreground),
-                                ),
-                        ),
-                ),
-            )
-    };
-    // One declaration everywhere: off the desktops `window()` shows its
-    // content in the app's one surface.
-    app_window().id("main").content(content)
 }

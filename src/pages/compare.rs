@@ -1,10 +1,12 @@
 //! One group's copies against each other: the wipe, how each rule sees them,
 //! and what to keep.
 
+mod against;
 mod facts;
 mod keep;
 mod picture;
 mod table;
+mod wipe;
 
 use std::rc::Rc;
 
@@ -12,10 +14,12 @@ use dupe_core::{FileId, GroupId, rules::DecidedBy};
 use nsh_core::prelude::*;
 
 use self::{
+    against::toolbar,
     facts::{Facts, Verdict},
     keep::keep,
-    picture::{Wipe, picture, sharper, stills_note, toolbar},
+    picture::{picture, stills_note},
     table::table,
+    wipe::{Wipe, sharper},
 };
 use super::{back_button, back_keys, spacer};
 use crate::{
@@ -66,7 +70,10 @@ impl Shown {
         let facts = computed(move || {
             let rules = store.setting(|s| s.rules.clone());
             let facts = store.report(|report| Facts::of(report, group.get(), &rules));
-            facts.flatten().map(Rc::new)
+            let mut facts = facts.flatten()?;
+            // A kept file may have lost its copy mark since the scan.
+            facts.name_as(|id| store.path_of(id));
+            Some(Rc::new(facts))
         });
         let verdict = computed(move || {
             let rules = store.setting(|s| s.rules.clone());

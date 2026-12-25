@@ -389,7 +389,7 @@ pub fn thousands(groups: usize) -> ScanReport {
         });
     }
     let skipped = |name: &str, reason| Skipped {
-        path: many.root.join(name),
+        path: many.root.join(name).components().collect(),
         reason,
     };
     many.skipped = vec![
@@ -928,6 +928,12 @@ impl Engine for DemoEngine {
     }
 
     fn preview(&self, path: &Path, max_side: u32) -> Option<PathBuf> {
+        let has_left = lock(&self.batches).iter().any(|b| {
+            b.renamed.iter().any(|r| r.from == path) || b.entries.iter().any(|e| e.original == path)
+        });
+        if has_left {
+            return None;
+        }
         let name = path.file_name()?.to_str()?;
         let (_, picture) = PICTURES.iter().find(|(start, _)| name.starts_with(start))?;
         let picture = match (*picture, max_side) {
@@ -935,10 +941,15 @@ impl Engine for DemoEngine {
             ("ridge", 1000..) => "ridge-half",
             (picture, _) => picture,
         };
-        Some(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("assets/demo")
-                .join(format!("{picture}.jpg")),
-        )
+        let here = env!("CARGO_MANIFEST_DIR");
+        // Built on Linux for Windows, and run in Wine: its drive Z is Linux.
+        let drive = if cfg!(windows) && here.starts_with('/') {
+            "Z:"
+        } else {
+            ""
+        };
+        Some(PathBuf::from(format!(
+            "{drive}{here}/assets/demo/{picture}.jpg"
+        )))
     }
 }

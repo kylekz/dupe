@@ -1,6 +1,9 @@
 //! The review's page, headless, on the demo's sample data.
 
-use std::sync::{Mutex, PoisonError};
+use std::{
+    path::Path,
+    sync::{Mutex, PoisonError},
+};
 
 use dupe::format;
 use nsh_core::{
@@ -150,6 +153,25 @@ fn a_pressed_frame_is_kept_instead_until_the_rules_are_asked_again() {
 }
 
 #[test]
+fn the_menu_of_a_frame_keeps_more_than_one() {
+    let mut app = review();
+    app.right_click(r"label:/^Keep DSC_0871.jpg from To print/")
+        .unwrap();
+    app.choose_menu_item("Keep only this copy").unwrap();
+    app.wait_for("Move 11 files").unwrap();
+    app.right_click(r"label:/^Keep DSC_0871.jpg from Iceland 2023/")
+        .unwrap();
+    app.choose_menu_item("Keep this copy too").unwrap();
+    app.wait_for("Move 10 files").unwrap();
+    assert_eq!(count(&app, r"label:/^Keeping DSC_0871.jpg/"), 2);
+    app.right_click(r"label:/^Keeping DSC_0871.jpg from To print/")
+        .unwrap();
+    app.choose_menu_item("Don’t keep this copy").unwrap();
+    app.wait_for(r"label:/^Keep DSC_0871.jpg from To print/")
+        .unwrap();
+}
+
+#[test]
 fn a_group_picked_under_needs_your_pick_stays_until_the_filter_changes() {
     let mut app = review();
     app.press("role:button[Needs your pick 1]").unwrap();
@@ -185,6 +207,20 @@ fn moved_files_leave_their_place_and_come_back() {
     app.wait_for("Move 10 files").unwrap();
     assert_eq!(count(&app, "text:In trash folder"), 0);
     assert!(app.shows("Becomes IMG_4410.HEIC"));
+}
+
+#[test]
+fn a_renamed_file_first_seen_after_the_move_has_its_picture() {
+    let mut app = open("review", 960.0, 200.0);
+    app.wait_for("Move 10 files").unwrap();
+    assert_eq!(count(&app, "text:/^tokyo-night/"), 0);
+    app.press("Move 10 files").unwrap();
+    app.wait_for("Open trash folder").unwrap();
+    app.set_viewport(size(px(1440.0), px(1000.0))).unwrap();
+    app.wait_for(r"label:/^Keeping tokyo-night.jpg from Downloads/")
+        .unwrap();
+    app.settle();
+    assert!(!app.shows("JPEG"), "a stand-in for a picture that is there");
 }
 
 #[test]
@@ -338,10 +374,23 @@ fn thousands_of_groups_are_a_screenful_at_a_time() {
 }
 
 #[test]
+fn the_skipped_files_are_a_press_away() {
+    let mut app = open("thousands", 1440.0, 1000.0);
+    app.wait_for("3 files were skipped, 2 of them only in the cloud.")
+        .unwrap();
+    app.press("Show the skipped files").unwrap();
+    app.wait_for("Skipped files").unwrap();
+    assert!(app.shows("1 file couldn’t be opened"));
+    assert!(app.shows("2 files only in the cloud"));
+    let broken = Path::new("Downloads").join("broken.jpg");
+    app.wait_for(&broken.display().to_string()).unwrap();
+}
+
+#[test]
 fn similar_shots_say_why_the_rules_do_not_decide() {
     let mut app = open("thousands", 1440.0, 1000.0);
     app.press("role:button[Needs your pick 1,177]").unwrap();
-    app.wait_for("text:/3 similar shots, not copies$/ >> nth=0")
+    app.wait_for("text:/Rules skip similar shots$/ >> nth=0")
         .unwrap();
     app.press(r"label:/^Keep IMG_4410-0008.jpg/").unwrap();
     app.wait_for("Undo your pick for IMG_4410-0008 (1).HEIC")

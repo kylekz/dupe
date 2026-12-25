@@ -11,6 +11,7 @@ use nsh_core::{
 };
 
 use super::{
+    super::scanning::{LeftOut, left_out_dialog, left_out_line},
     folders::folder_label,
     rules::rule_name,
     sheet::{FRAME_GAP, Piece, Row, STRIP_GAP, STRIP_PADDING, Sheet},
@@ -89,6 +90,7 @@ pub fn strips(store: Store, panel: Memo<f32>) -> impl IntoElement {
         Rc::new(store.report(files).unwrap_or_default())
     });
     let sheets = element_ref();
+    let skipped = signal(None::<LeftOut>);
     // Another scan's groups start at the top.
     effect(move || {
         store.report(|_| ());
@@ -103,7 +105,7 @@ pub fn strips(store: Store, panel: Memo<f32>) -> impl IntoElement {
     };
     // In a low window or with large text the filters scroll with the strips,
     // or little would be left to see them in.
-    let low = computed(|| window().height.0 < 560.0 * font_scale());
+    let low = computed(|| window().height.0 < 700.0 * font_scale());
     let empty = move || rows.with(|r| r.is_empty());
     view()
         .flex_1()
@@ -131,12 +133,13 @@ pub fn strips(store: Store, panel: Memo<f32>) -> impl IntoElement {
                 .header(
                     view()
                         .child(when(low, move || filters(store, choose)))
-                        .child(notes(store)),
+                        .child(notes(store, skipped)),
                 )
                 .flex_1()
                 .element_ref(&sheets)
             }),
         )
+        .child(left_out_dialog(store, skipped))
 }
 
 /// "All 8", "Needs your pick 1" and so on.
@@ -194,7 +197,11 @@ fn nothing_here(store: Store, choose: impl Fn(Filter) + Copy + 'static) -> impl 
                 .role(AccessibilityRole::Header)
                 .text_center(),
         )
-        .child(text(move || words.get().1).text_color(muted).text_center())
+        .child(
+            text(move || or_blank(words.get().1.into()))
+                .text_color(muted)
+                .text_center(),
+        )
         .child(
             button()
                 .label("Show all groups")
@@ -203,65 +210,61 @@ fn nothing_here(store: Store, choose: impl Fn(Filter) + Copy + 'static) -> impl 
         )
 }
 
-/// What the scan could not look at, above the strips.
-fn notes(store: Store) -> impl IntoElement {
-    let words = computed(move || store.report(left_out).unwrap_or_default());
+/// What the scan left out, above the strips.
+fn notes(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoElement {
+    let line = computed(move || {
+        let line = store.report(|r| {
+            let cloud = r
+                .skipped
+                .iter()
+                .filter(|s| s.reason == SkipReason::CloudOnly);
+            let line = match r.skipped.len() {
+                0 => String::new(),
+                all => left_out_line(all, cloud.count()) + ".",
+            };
+            match (r.videos_need_ffmpeg, line.is_empty()) {
+                (false, _) => line,
+                (true, true) => NO_FFMPEG.to_owned(),
+                (true, false) => format!("{line} {NO_FFMPEG}"),
+            }
+        });
+        line.unwrap_or_default()
+    });
+    let any = move || store.report(|r| !r.skipped.is_empty()).unwrap_or(false);
     when(
-        move || words.with(|w| !w.is_empty()),
+        move || line.with(|l| !l.is_empty()),
         move || {
-            text(move || words.get())
-                .type_small()
-                .text_color(muted)
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(10.0))
+                .gap_y(px(4.0))
                 .pl(px(LEFT))
                 .pr(px(RIGHT))
                 .pb(px(STRIP_GAP))
+                .child(
+                    text(move || or_blank(line.get().into()))
+                        .type_small()
+                        .text_color(muted)
+                        .flex_shrink(1.0),
+                )
+                .child(when(any, move || {
+                    button()
+                        .label("Show")
+                        .accessibility_label("Show the skipped files")
+                        .size(ButtonSize::XSmall)
+                        .on_press(move || {
+                            let files =
+                                untracked(|| store.report(|r| LeftOut::of(&r.root, &r.skipped)));
+                            skipped.set(files);
+                        })
+                }))
         },
     )
 }
 
-/// What `report` could not look at, in sentences.
-pub fn left_out(report: &ScanReport) -> String {
-    let of = |reason| {
-        let skipped = report.skipped.iter();
-        skipped.filter(|s| s.reason == reason).count()
-    };
-    scan_notes(
-        of(SkipReason::Unreadable),
-        of(SkipReason::CloudOnly),
-        report.videos_need_ffmpeg,
-    )
-}
-
-fn scan_notes(unreadable: usize, cloud: usize, no_ffmpeg: bool) -> String {
-    let mut notes = Vec::new();
-    if unreadable > 0 {
-        notes.push(format!(
-            "{} could not be read and {} left out.",
-            format::plural(unreadable, "file"),
-            if unreadable == 1 { "was" } else { "were" },
-        ));
-    }
-    if cloud > 0 {
-        notes.push(format!(
-            "{} only in the cloud and {} left out, as reading {} would download {}.",
-            if cloud == 1 {
-                "1 file is".to_owned()
-            } else {
-                format!("{} are", format::plural(cloud, "file"))
-            },
-            if cloud == 1 { "was" } else { "were" },
-            if cloud == 1 { "it" } else { "them" },
-            if cloud == 1 { "it" } else { "them" },
-        ));
-    }
-    if no_ffmpeg {
-        notes.push(
-            "Only identical videos were matched: comparing re-saved ones needs ffmpeg, which was not found."
-                .to_owned(),
-        );
-    }
-    notes.join(" ")
-}
+const NO_FFMPEG: &str = "Re-saved videos were not compared, since that needs ffmpeg.";
 
 /// A row of the list: strips side by side, as tall as the tallest.
 fn row_of_strips(shared: Shared, row: Memo<Option<Row>>) -> impl IntoElement {
@@ -412,7 +415,7 @@ fn headline(store: Store, group: GroupId, state: &GroupState, planned: bool) -> 
         None if !planned => (String::new(), what),
         None => {
             let why = if level == MatchLevel::Similar {
-                format!("{copies} similar shots, not copies")
+                "Rules skip similar shots".into()
             } else if store.setting(|s| s.rules.order.is_empty()) {
                 "No rule is in use".into()
             } else {
@@ -468,7 +471,7 @@ fn strip_header(
             .flex_1()
             .min_w(px(0.0))
             .child(
-                text(move || part(|h| &h.1))
+                text(move || or_blank(part(|h| &h.1).into()))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(strip_muted),
             ),
@@ -659,7 +662,10 @@ fn frame(
                 id.get_untracked(),
                 state.get_untracked(),
             ) {
-                let _ = popup_menu_at(frame_menu(shared, group, file, &state), e.page_position);
+                drop(popup_menu_at(
+                    frame_menu(shared, group, file, &state),
+                    e.page_position,
+                ));
             }
         })
         .child(picture)
@@ -669,7 +675,7 @@ fn frame(
                 .type_caption()
                 .text_color(strip_muted)
                 .child(
-                    text(move || name.get())
+                    text(move || or_blank(name.get().into()))
                         .text_size(px(13.0))
                         .semibold()
                         .text_color(on_strip)
@@ -683,9 +689,11 @@ fn frame(
                             .text_color(keep)
                     },
                 ))
-                .child(text(move || about.with(|a| a.spec.clone())))
+                .child(text(move || {
+                    or_blank(about.with(|a| a.spec.clone()).into())
+                }))
                 .child(
-                    text(move || about.with(|a| a.folder.clone()))
+                    text(move || or_blank(about.with(|a| a.folder.clone()).into()))
                         .number_of_lines(3)
                         .text_overflow(EllipsizeMode::Middle),
                 )
@@ -699,7 +707,7 @@ fn frame(
                             .text_color(strip_danger)
                             .child(icon(IconName::Warning, 14.0))
                             .child(
-                                text(move || trouble.get().unwrap_or_default())
+                                text(move || or_blank(trouble.get().unwrap_or_default().into()))
                                     .medium()
                                     .flex_1()
                                     .min_w(px(0.0)),
@@ -757,19 +765,4 @@ struct About {
     length: Option<String>,
     video: bool,
     format: &'static str,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_scan_says_what_it_left_out() {
-        assert_eq!(scan_notes(0, 0, false), "");
-        assert_eq!(
-            scan_notes(1, 2, false),
-            "1 file could not be read and was left out. 2 files are only in the cloud and were left out, as reading them would download them."
-        );
-        assert!(scan_notes(0, 1, true).starts_with("1 file is only in the cloud and was left out"));
-    }
 }

@@ -18,7 +18,7 @@ A page is a component in `src/pages/`. It reads the store, builds from `ui`, and
 | Progress | `progress().value(Some(0.5))`, `None` while the end is unknown |
 | Colors, radii | `ground panel raise ink muted line primary inverse strip on_strip strip_muted keep …`, `radius_card …` in `tokens.rs`: pass them by name, `.bg(panel)` |
 | Type | `.type_display() .type_large() .type_heading() .type_subheading() .type_body() .type_small() .type_caption()`, `.medium()`, `.semibold()` |
-| Numbers, paths, dates | `crate::format` |
+| Numbers, paths, dates | `crate::format`; a file's time goes through `format::local(ms)` first |
 | "Where should duplicates go?" | `pages/place.rs`: `place_picker().wide(true)` for the new scan's page, `place_popover()` in the review's footer |
 
 Yellow (`keep`) means kept, and nothing else. One `ButtonVariant::Primary` per screen; popovers and dialogs may have their own.
@@ -61,6 +61,7 @@ The review stays mounted while the comparison or the trash folder shows, so it k
 - **`role`** has no `Heading`: it is `AccessibilityRole::Header`.
 - **`accessibility_live_region`** takes a closure: `|| LiveRegion::Polite`.
 - **`flex_1()` on a child of a row lets text push it wider** than its share: add `.min_w(px(0.0))`, and `.flex_shrink(1.0).truncate()` on the text.
+- **A text with nothing in it** still takes its gap in a row, and crashes Wine: use `text_if_any(..)`, or `or_blank(..)` where it must stay. nsh makes empty ones by itself of every text in a view that is `hidden()`: take the view out with `when`, or make it `invisible()`.
 - **An outline or the keep ring needs room**: 4 points for focus, 6 for the ring. A scroll view or `overflow_hidden()` cuts what goes past it, so put the padding inside.
 - **`thumb()` clips itself**, so the ring and the badges must be its siblings.
 - **Overlays are windows of their own**: a popover may reach past the window's edge, and its content is made at each opening.

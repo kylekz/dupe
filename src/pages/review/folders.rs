@@ -18,8 +18,9 @@ use crate::{
 /// More folders than this get a field to find one in.
 const MANY: usize = 8;
 const ROW: f32 = 34.0;
-/// How much of the list of folders shows at once.
+/// How much of the list of folders shows at once, and of those chosen.
 const LIST: f32 = 238.0;
+const CHOSEN: f32 = 186.0;
 
 /// A folder relative to the scanned one, as people write it. The scanned
 /// folder itself goes by its name.
@@ -122,7 +123,7 @@ pub fn FolderPicker(cx: Scope<FolderPickerEvent>) -> impl IntoElement {
     });
     let none_chosen = move || store.setting(|s| s.rules.preferred_folders.is_empty());
     view()
-        .w(px(380.0))
+        .w(|| px((380.0 * font_scale()).clamp(380.0, 520.0)))
         .gap(px(12.0))
         .child(
             view()
@@ -143,11 +144,15 @@ pub fn FolderPicker(cx: Scope<FolderPickerEvent>) -> impl IntoElement {
                 text("No folder chosen yet.").semibold()
             })
             .otherwise(move || {
-                view().border_t_1().border_color(line).child(each(
-                    move || chosen(store),
-                    |folder| folder.clone(),
-                    move |folder, at| chosen_row(store, folder.get_untracked(), at),
-                ))
+                scroll()
+                    .max_h(px(CHOSEN))
+                    .border_t_1()
+                    .border_color(line)
+                    .child(each(
+                        move || chosen(store),
+                        |folder| folder.clone(),
+                        move |folder, at| chosen_row(store, folder.get_untracked(), at),
+                    ))
             }),
         )
         .child(
@@ -189,7 +194,10 @@ pub fn FolderPicker(cx: Scope<FolderPickerEvent>) -> impl IntoElement {
                 )
                 .key_at(move |i| others.with(|o| o.get(i).map(|(folder, _)| folder.clone())))
                 .estimated_item_size(px(ROW))
-                .h(move || px((others.with(|o| o.len()) as f32 * ROW * font_scale()).min(LIST)))
+                .h(move || {
+                    let all = others.with(|o| o.len()) as f32 * ROW * font_scale();
+                    px(all.min(LIST).min(window().height.0 * 0.3))
+                })
                 .mx(px(-8.0))
             }),
         )

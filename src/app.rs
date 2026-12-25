@@ -101,7 +101,9 @@ fn Shell() -> impl IntoElement {
     shortcuts(store);
     let page = computed(move || store.page());
     // The review stays as it was, scrolled where it was, while the user
-    // compares one group or looks in the trash folder.
+    // compares one group or looks in the trash folder. Out of sight and not
+    // `hidden()`: nsh hands the texts of a view without a layout to Windows
+    // empty, which crashes Wine.
     let reviewing = move || page.get() == Page::Review;
     // Going from one group to the next keeps the comparison and changes its group.
     let shown = computed(move || match page.get() {
@@ -130,7 +132,13 @@ fn Shell() -> impl IntoElement {
             move || store.has_report(),
             move || {
                 view()
-                    .style_with(move |s| if reviewing() { s.flex_1() } else { s.hidden() })
+                    .style_with(move |s| {
+                        if reviewing() {
+                            s.flex_1()
+                        } else {
+                            s.absolute().inset_0().invisible()
+                        }
+                    })
                     .child(pages::review())
             },
         ))

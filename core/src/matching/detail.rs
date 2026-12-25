@@ -31,6 +31,10 @@ const MOST_PIXELS: f64 = 750_000.0;
 /// A thumbnail with fewer pixels than this does not show which shot of a burst it is of.
 const THUMBNAIL: u64 = 40_000;
 
+/// What moved further than this, in pixels compared, is another picture whatever else
+/// there is to it. Most shots of a burst are told apart here, at half the work.
+const MOVED: f32 = 0.25;
+
 /// The side of the smallest block, in pixels compared.
 const CELL: usize = 4;
 
@@ -554,8 +558,8 @@ fn is_page(luma: &Plane) -> bool {
     hard * 100 >= busy * 35
 }
 
-/// Everything there is to know about a pair. `None` when they are not one shape, or one
-/// is too small to say anything.
+/// Everything there is to know about a pair. `None` when they are clearly not the same:
+/// not one shape, or moved; and when one is too small to say anything.
 pub(super) fn difference(a: &Picture, b: &Picture) -> Option<Difference> {
     let pixels = |p: &Picture| u64::from(p.size.0) * u64::from(p.size.1);
     let (small, large) = if pixels(a) <= pixels(b) {
@@ -571,6 +575,9 @@ pub(super) fn difference(a: &Picture, b: &Picture) -> Option<Difference> {
     }
     let pair = Pair::new(small, large);
     let fit = Fit::of(&pair)?;
+    if fit.moved() > MOVED {
+        return None;
+    }
     let cells = Blocks::cells(&pair, &fit.left);
     let mut worst = 0f32;
     for (side, limit) in BLOCKS {
@@ -749,7 +756,7 @@ impl Difference {
     /// The same for a frame of a video. Those are encoded far more roughly, and five
     /// have to match.
     fn is_noise_of_video(&self) -> bool {
-        !self.blank() && self.is_still(0.25) && self.worst <= 1.9
+        !self.blank() && self.is_still(MOVED) && self.worst <= 1.9
     }
 
     /// Steps 1 and 2: nothing changed over the whole picture.

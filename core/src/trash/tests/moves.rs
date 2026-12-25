@@ -1051,7 +1051,7 @@ fn two_windows_do_not_work_at_once() {
 #[cfg(target_os = "linux")]
 #[test]
 fn names_that_are_not_unicode() {
-    use std::os::unix::ffi::OsStrExt;
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let world = World::new();
     let kept = world.write("k.jpg", "one");
     let name = OsStr::from_bytes(b"caf\xe9.jpg");

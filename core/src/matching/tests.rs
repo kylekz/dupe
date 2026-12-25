@@ -436,10 +436,15 @@ fn a_copy_may_lose_its_grain_but_has_none_of_its_own() {
                     row.push((kind, verdict(&first, &other) == Some(MatchLevel::Resaved)));
                 }
             }
+            // Neither of these was made from the other.
+            let saved = [85, 75].map(|q| folder.look(&format!("{n} {q}.jpg"), &jpeg(&scene, q)));
+            let level = verdict(&saved[0], &saved[1]);
+            row.push(("saved twice", level == Some(MatchLevel::Resaved)));
             row
         })
         .collect();
     let all = count(tables);
+    assert!(all["saved twice"].1 >= 5);
     assert_eq!(all["shot"].1, 0);
     assert!(all["copy"].1 * 4 >= all["copy"].0 * 3);
 }

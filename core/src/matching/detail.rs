@@ -842,10 +842,11 @@ impl Difference {
     /// takes some of it away and rounds the rest, so what is left between the two is mostly
     /// what the copy lost. Two shots each have grain that the other has not.
     fn has_no_own_grain(&self) -> bool {
-        // The rounding grows with how much smaller the file became, shows less the smaller
-        // the pictures are compared, and is never much of what the copy still has.
-        let lost = (10.0 * (1.0 - self.even)).max(1.0);
-        let rounding = lost * self.scale.powi(3).max(self.fine / 600.0);
+        // Two files of one weight that differ at all came from the camera that way. Rounding
+        // shows less the smaller the pictures are compared, and is never much of what the
+        // copy still has.
+        let times = if self.even > 0.9 { 1.0 } else { 7.0 };
+        let rounding = times * self.scale.powi(3).max(self.fine / 600.0);
         self.own <= rounding.min((0.18 * self.fine).max(0.4))
     }
 

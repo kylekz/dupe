@@ -370,7 +370,7 @@ impl Engine for CoreEngine {
             modified_ms,
             // A video's picture is from a moment in it, so its length matters.
             // This also turns down a file that is only in the cloud by now.
-            info: probe(path, format).ok()?,
+            info: probe(path).ok()?,
         };
         fs::create_dir_all(&self.previews).ok()?;
         let ffmpeg = self.ffmpeg.get_or_init(Ffmpeg::find).as_ref();

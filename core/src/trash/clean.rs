@@ -65,7 +65,7 @@ pub(super) fn run(
         mut record,
         ..
     } = run;
-    let made = keys(&record.made);
+    let made = record::made(std::slice::from_ref(&record));
     record.entries.retain(|item| {
         let stayed = stayed.contains(&item.number);
         if stayed {
@@ -119,8 +119,9 @@ impl Record {
             .unwrap_or(wanted);
             names.insert(paths::key(&trashed));
             let folders = trashed.ancestors().skip(1);
-            let missing = folders.take_while(|folder| looked_at.insert(paths::key(folder)));
-            self.made.extend(disk::not_there(missing));
+            let folders = folders.take_while(|folder| looked_at.insert(paths::key(folder)));
+            let missing = disk::not_there(folders);
+            self.made.extend(missing.map(|folder| paths::key(&folder)));
             self.entries.push(Item {
                 number,
                 original,

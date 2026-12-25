@@ -242,28 +242,20 @@ fn a_look_alike_does_not_strike_a_file_off_the_record() {
     assert_eq!(world.journal().batches().len(), 1);
 }
 
-/// A clock that stands still or jumps back, and a record that cannot be read.
+/// The clock was put back to the moment of a record that cannot be read.
 #[test]
 fn no_record_takes_the_file_of_another() {
     let world = World::new();
-    let kept = world.write("k.jpg", "one");
-    let moves = [ask(&world.write("a.jpg", "one"), &kept)];
     let journal = world.journal();
-    let now = disk::to_ms(SystemTime::now());
-    let others: Vec<PathBuf> = (now..now + 3000)
-        .map(|ms| world.journal.path().join(format!("{ms}-1.json")))
-        .collect();
-    for other in &others {
-        fs::write(other, "of a newer version").unwrap();
+    for name in ["5-1.json", "5-2.json"] {
+        fs::write(world.journal.path().join(name), "of a newer version").unwrap();
     }
-    let (batch, _) = journal
-        .execute(world.root(), &in_scanned(), &moves, &[], &mut |_| {})
-        .unwrap();
-    assert!(disk::to_ms(SystemTime::now()) < now + 3000, "too slow");
-    for other in &others {
-        assert_eq!(fs::read_to_string(other).unwrap(), "of a newer version");
-    }
-    assert_eq!(journal.batches(), [batch]);
+    let record = journal.new_record(5, &[], world.root(), &in_scanned());
+    assert_eq!(record.id, "5-3");
+    // One that can be read keeps the clean-ups in order, whatever the clock says.
+    record.write(world.journal.path()).unwrap();
+    let next = journal.new_record(1, &[record], world.root(), &in_scanned());
+    assert_eq!((next.id.as_str(), next.order), ("1-4", 4));
 }
 
 /// Another photo has the name in the trash folder now: it was never in `original`'s place.

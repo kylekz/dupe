@@ -27,9 +27,9 @@ pub(super) struct Record {
     pub entries: Vec<Item>,
     #[serde(default)]
     pub renames: Vec<KeptName>,
-    /// Folders that were not there before.
-    #[serde(default, with = "paths::text::list")]
-    pub made: Vec<PathBuf>,
+    /// The folders dupe made for it, by [`paths::key`].
+    #[serde(default)]
+    pub made: Vec<String>,
 }
 
 /// An [`Entry`] and what the original was like.
@@ -213,5 +213,8 @@ pub(super) fn in_trash(records: &[Record]) -> Vec<Vec<Entry>> {
 
 /// The folders that dupe made for any of `records`, by key.
 pub(super) fn made(records: &[Record]) -> HashSet<String> {
-    super::keys(records.iter().flat_map(|record| &record.made))
+    records
+        .iter()
+        .flat_map(|record| record.made.clone())
+        .collect()
 }

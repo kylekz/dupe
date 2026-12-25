@@ -189,26 +189,6 @@ pub(crate) mod text {
         read(Written::deserialize(from)?)
     }
 
-    pub(crate) mod list {
-        use super::*;
-
-        pub(crate) fn serialize<S: Serializer>(
-            paths: &[PathBuf],
-            to: S,
-        ) -> Result<S::Ok, S::Error> {
-            to.collect_seq(paths.iter().map(|path| write(path)))
-        }
-
-        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-            from: D,
-        ) -> Result<Vec<PathBuf>, D::Error> {
-            Vec::<Written>::deserialize(from)?
-                .into_iter()
-                .map(read)
-                .collect()
-        }
-    }
-
     pub(crate) mod option {
         use super::*;
 

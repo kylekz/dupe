@@ -591,7 +591,12 @@ fn works_on(drive: &Path, what: &str) {
     }
 
     crash_everywhere(drive, |_| Ok(()));
-    crash_everywhere(drive, apart);
+    let number = sys::identity(&sys::real(world.root())).unwrap();
+    eprintln!("file numbers on {what}: {number:x?}");
+    // Without them both copies may stay after a crash between drives.
+    if number.is_some() {
+        crash_everywhere(drive, apart);
+    }
 }
 
 /// A drive with another file system, kept in a file and seen as a folder.

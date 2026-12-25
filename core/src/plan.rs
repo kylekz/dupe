@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    FileId, Group, GroupId, MediaKind, ScanReport, names,
+    FileId, Group, GroupId, MatchLevel, ScanReport, names,
     rules::{DecidedBy, Outcome, Rule, RuleSet, decide},
 };
 
@@ -51,17 +51,21 @@ impl Plan {
 
 /// Decides every group of `report`.
 ///
-/// A rename is planned only when the plain name is free: no file has it (names
-/// compare without case, as Windows does), or the file that has it is itself in
-/// `moves`; and no other planned rename wants it: when two do, neither gets it.
+/// A rename is planned only in a group with a file in `moves`, and only when the plain
+/// name is free: no file has it (names compare without case, as Windows does), or the
+/// file that has it is in the same group and itself in `moves`; and no other planned
+/// rename wants it: when two do, neither gets it. The name of a file that goes for
+/// another group's sake belongs to another picture.
+///
 /// `exists` tells whether a path exists on disk, so tests need no files. It is
-/// asked a few times for each name to tidy, and never when `tidy_names` is off.
+/// asked some thirty times for each name to tidy, and never when `tidy_names` is off.
 ///
 /// Two more names stay as they are, because their number may mean something:
-/// - one of a numbered series, with a neighbour on disk that is not a copy of it:
-///   Explorer names a batch `Holiday (1).jpg`, `Holiday (2).jpg` and so on;
-/// - one that ties the file to another by name, such as a Live Photo's clip or an
-///   `.xmp` file beside it.
+/// - one of a numbered series, with a near number on disk that is not a copy of it,
+///   beside this file or beside a copy of the same name: Explorer names a batch
+///   `Holiday (1).jpg`, `Holiday (2).jpg` and so on;
+/// - one that ties the file to another by name, such as a Live Photo's clip, the
+///   RAW file of a JPEG or an `.xmp` file beside it.
 pub fn build_plan(
     report: &ScanReport,
     rules: &RuleSet,
@@ -108,7 +112,10 @@ pub fn build_plan(
         Vec::new()
     };
     Plan {
-        bytes: moves.iter().map(|m| report.files[m.file].size).sum(),
+        bytes: moves
+            .iter()
+            .map(|m| report.files[m.file].size)
+            .fold(0, u64::saturating_add),
         undecided: outcomes
             .iter()
             .filter(|outcome| **outcome == Outcome::Undecided)
@@ -126,23 +133,20 @@ fn plan_renames(
     exists: &dyn Fn(&Path) -> bool,
 ) -> Vec<PlannedRename> {
     let mut seen = HashSet::new();
-    let mut wanted: Vec<(PlannedRename, PathBuf)> = Vec::new();
+    let mut wanted: Vec<(PlannedRename, PathBuf, &Group)> = Vec::new();
     for (group, outcome) in report.groups.iter().zip(outcomes) {
         let Outcome::Keep { files, .. } = outcome else {
             continue;
         };
-        let names: Vec<String> = group
-            .files
-            .iter()
-            .map(|&id| report.files[id].name())
-            .collect();
-        let siblings = names::Stems::of(&names);
+        if !group.files.iter().any(|file| moving.contains(file)) {
+            continue;
+        }
         for &file in files {
             if seen.insert(file)
-                && let Some(new_name) = tidy_name(report, group, &siblings, file, exists)
+                && let Some(new_name) = tidy_name(report, group, file, exists)
             {
                 let target = report.files[file].path.with_file_name(&new_name);
-                wanted.push((PlannedRename { file, new_name }, target));
+                wanted.push((PlannedRename { file, new_name }, target, group));
             }
         }
     }
@@ -154,63 +158,81 @@ fn plan_renames(
     for (id, file) in report.files.iter().enumerate() {
         holders.entry(key(&file.path)).or_default().push(id);
     }
-    wanted.retain(|(_, target)| match holders.get(&key(target)) {
-        Some(files) => files.iter().all(|file| moving.contains(file)),
+    wanted.retain(|(_, target, group)| match holders.get(&key(target)) {
+        Some(files) => files
+            .iter()
+            .all(|file| moving.contains(file) && group.files.contains(file)),
         None => !exists(target),
     });
     let mut wishes: HashMap<String, usize> = HashMap::new();
-    for (_, target) in &wanted {
+    for (_, target, _) in &wanted {
         *wishes.entry(key(target)).or_default() += 1;
     }
     wanted
         .into_iter()
-        .filter(|(_, target)| wishes[&key(target)] == 1)
-        .map(|(rename, _)| rename)
+        .filter(|(_, target, _)| wishes[&key(target)] == 1)
+        .map(|(rename, ..)| rename)
         .collect()
 }
+
+/// Extensions of files that belong to a photo or video of the same name: the clip of a
+/// Live Photo, the other half of a RAW and JPEG pair, notes and subtitles.
+const COMPANIONS: [&str; 15] = [
+    "mov", "mp4", "heic", "jpg", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "xmp",
+    "aae", "srt",
+];
 
 /// The name `file` should have, or `None` when its own is fine or must stay.
 fn tidy_name(
     report: &ScanReport,
     group: &Group,
-    siblings: &names::Stems,
     file: FileId,
     exists: &dyn Fn(&Path) -> bool,
 ) -> Option<String> {
     let path = &report.files[file].path;
     // A name that is not valid Unicode would lose something on the way through a `String`.
     let name = path.file_name()?.to_str()?;
-    let steps = names::unmarked(name, siblings);
+    let copies: Vec<(&Path, String)> = group
+        .files
+        .iter()
+        // Similar pictures are not copies.
+        .filter(|&&id| id == file || group.level != MatchLevel::Similar)
+        .map(|&id| (&*report.files[id].path, report.files[id].name()))
+        .collect();
+    let names: Vec<&str> = copies.iter().map(|(_, name)| &**name).collect();
+    let steps = names::unmarked(name, &names::Stems::of(&names));
     if steps.is_empty() {
         return None;
     }
 
     // On disk, and not just another copy of this file.
-    let apart = |path: &Path| {
-        exists(path)
-            && !group
-                .files
-                .iter()
-                .any(|&copy| key(&report.files[copy].path) == key(path))
-    };
-    let companions: &[&str] = match report.files[file].kind() {
-        MediaKind::Photo => &["mov", "mp4", "xmp", "aae"],
-        MediaKind::Video => &["heic", "jpg", "xmp", "srt"],
-    };
-    let has_companion = companions.iter().any(|extension| {
+    let apart =
+        |path: &Path| exists(path) && !copies.iter().any(|(copy, _)| key(copy) == key(path));
+    let has_companion = COMPANIONS.iter().any(|extension| {
         apart(&path.with_extension(extension))
             // Elsewhere these are two names, and cameras write upper case.
             || !cfg!(windows) && apart(&path.with_extension(extension.to_ascii_uppercase()))
     });
-    if has_companion {
+    // Some programs add to the whole name.
+    let has_notes = ["xmp", "json"]
+        .iter()
+        .any(|extension| apart(&path.with_added_extension(extension)));
+    if has_companion || has_notes {
         return None;
     }
 
     let mut tidy = name.to_owned();
     for plainer in steps {
-        let in_series = names::series_neighbours(&tidy)
+        let neighbours = names::series_neighbours(&tidy, &plainer);
+        let in_series = copies
             .iter()
-            .any(|neighbour| apart(&path.with_file_name(neighbour)));
+            // The number of a copy with the same name came from the same place.
+            .filter(|(copy, name)| copy == path || names::same(name, &tidy))
+            .any(|(copy, _)| {
+                neighbours
+                    .iter()
+                    .any(|other| apart(&copy.with_file_name(other)))
+            });
         if in_series {
             break;
         }
@@ -235,7 +257,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        Format, MatchLevel, MediaFile, MediaInfo,
+        Format, MediaFile, MediaInfo,
         rules::sample::{design, file, report},
     };
 
@@ -315,7 +337,7 @@ mod tests {
     #[test]
     fn a_pick_settles_the_open_group_and_can_keep_several() {
         let report = design();
-        let picks = Picks::from([(1, vec![4]), (0, vec![0, 1, 2]), (2, vec![6, 7])]);
+        let picks = Picks::from([(1, vec![4]), (0, vec![0, 1]), (2, vec![6, 7])]);
         let plan = build_plan(&report, &RuleSet::default(), &picks, NOTHING_ELSE);
         assert_eq!(plan.undecided, 0);
         assert!(plan.moves.contains(&PlannedMove { file: 3, kept: 4 }));
@@ -323,9 +345,8 @@ mod tests {
         assert!(
             plan.moves
                 .iter()
-                .all(|m| ![0, 1, 2, 4, 6, 7].contains(&m.file))
+                .all(|m| ![0, 1, 4, 6, 7].contains(&m.file))
         );
-        // `IMG_4410 - Copy.jpg` stays beside `IMG_4410.jpg`, which has the plain name.
         renames(
             &plan,
             &[
@@ -353,12 +374,41 @@ mod tests {
     fn a_plain_name_is_free_when_its_file_is_moved() {
         let plan = picked(&[(&["a (1).jpg", "A.JPG"], &[0])], &["a (1).jpg", "A.JPG"]);
         renames(&plan, &[(0, "a.jpg")]);
-        // Moved for another group's sake.
-        let plan = picked(
-            &[(&["a (1).jpg", "x.jpg"], &[0]), (&["a.jpg", "b.jpg"], &[3])],
-            &["a.jpg"],
-        );
-        renames(&plan, &[(0, "a.jpg")]);
+    }
+
+    /// Two pages of one scan. The first is kept in another folder, and page 2 must not
+    /// take its name.
+    #[test]
+    fn a_plain_name_of_another_picture_is_not_free() {
+        let groups: [(&[&str], &[FileId]); 2] = [
+            (&["Scans/Scan.jpg", "Sent/page 1.jpg"], &[1]),
+            (&["Scans/Scan (2).jpg", "Sent/page 2.jpg"], &[2]),
+        ];
+        let plan = picked(&groups, &["Scans/Scan.jpg", "Scans/Scan (2).jpg"]);
+        assert_eq!(plan.moves.len(), 2);
+        renames(&plan, &[]);
+    }
+
+    #[test]
+    fn nothing_is_renamed_in_a_group_that_stays_whole() {
+        let plan = picked(&[(&["x/a (1).jpg", "a.jpg"], &[0, 1])], &[]);
+        assert_eq!((plan.moves.len(), plan.undecided), (0, 0));
+        renames(&plan, &[]);
+    }
+
+    #[test]
+    fn a_group_with_a_file_that_is_not_there_is_left_alone() {
+        let mut report = design();
+        report.groups[2].files.push(usize::MAX);
+        report.groups[7].files.push(report.files.len());
+        for picks in [
+            Picks::new(),
+            Picks::from([(2, vec![5]), (7, vec![usize::MAX])]),
+        ] {
+            let plan = build_plan(&report, &RuleSet::default(), &picks, NOTHING_ELSE);
+            assert_eq!(plan.undecided, 3);
+            assert_eq!(plan.moves.len(), 7);
+        }
     }
 
     #[test]
@@ -373,7 +423,7 @@ mod tests {
         );
         renames(&plan, &[]);
         // In another folder it is no trouble.
-        let plan = picked(&[(&["x/a (1).jpg", "a.jpg"], &[0, 1])], &["a.jpg"]);
+        let plan = picked(&[(&["x/a (1).jpg", "a.jpg", "b.jpg"], &[0, 1])], &["a.jpg"]);
         renames(&plan, &[(0, "a.jpg")]);
     }
 
@@ -411,6 +461,92 @@ mod tests {
             &["a (1).jpg", "a (2).jpg", "a.jpg"],
         );
         renames(&plan, &[(0, "a.jpg")]);
+    }
+
+    /// Earlier clean-ups leave gaps in a series.
+    #[test]
+    fn a_series_with_gaps_keeps_its_numbers() {
+        let plan = picked(
+            &[(&["Screenshot (12).png", "x.png"], &[0])],
+            &["Screenshot (12).png", "Screenshot (9).png"],
+        );
+        renames(&plan, &[]);
+    }
+
+    /// `Desktop/Screenshot (12).png` got its number where its copy still is.
+    #[test]
+    fn a_number_that_came_with_the_file_stays() {
+        let files = &["Desktop/Screenshot (12).png", "Shots/Screenshot (12).png"];
+        let mut on_disk = files.to_vec();
+        on_disk.push("Shots/Screenshot (11).png");
+        renames(&picked(&[(files, &[0])], &on_disk), &[]);
+        // Beside a copy of another name it says nothing.
+        let files = &["Desktop/Screenshot (12).png", "Shots/x.png"];
+        on_disk[1] = "Shots/x.png";
+        renames(
+            &picked(&[(files, &[0])], &on_disk),
+            &[(0, "Screenshot.png")],
+        );
+    }
+
+    /// Page 2 of a scan, with a smaller copy that was sent to someone as `Scan.jpg`.
+    #[test]
+    fn a_series_of_plain_numbers_keeps_them_too() {
+        for number in ["_", "-", " ", "(", "["] {
+            let end = match number {
+                "(" => ")",
+                "[" => "]",
+                _ => "",
+            };
+            let page = |n: u32| format!("Scans/Scan{number}{n}{end}.jpg");
+            let plan = picked(
+                &[(&[&page(2), "Sent/Scan.jpg"], &[0])],
+                &[&page(1), &page(2), &page(3)],
+            );
+            renames(&plan, &[]);
+        }
+    }
+
+    /// Similar pictures are no copies of each other, so neither is `Cake 2` one of `Cake`.
+    #[test]
+    fn numbers_tell_similar_pictures_apart() {
+        for name in ["Cake 2.jpg", "Cake (2).jpg"] {
+            let plain = if name == "Cake 2.jpg" {
+                "Cake.jpg"
+            } else {
+                "Cake (1).jpg"
+            };
+            let mut report = report(vec![(
+                MatchLevel::Similar,
+                vec![photo(name), photo(plain), photo("x.jpg")],
+            )]);
+            let on_disk: Vec<_> = report.files.iter().map(|file| key(&file.path)).collect();
+            let picks = Picks::from([(0, vec![0])]);
+            let plan = |report: &ScanReport| {
+                build_plan(report, &RuleSet::default(), &picks, &|path| {
+                    on_disk.contains(&key(path))
+                })
+            };
+            renames(&plan(&report), &[]);
+            report.groups[0].level = MatchLevel::Resaved;
+            renames(&plan(&report), &[(0, "Cake.jpg")]);
+        }
+    }
+
+    #[test]
+    fn a_raw_file_and_its_jpeg_keep_one_name() {
+        for (kept, other) in [
+            ("DSC_1 (1).jpg", "DSC_1 (1).nef"),
+            ("DSC_1 (1).nef", "DSC_1 (1).jpg"),
+        ] {
+            let plan = picked(&[(&[kept, "x.jpg"], &[0])], &[kept, other]);
+            renames(&plan, &[]);
+        }
+        // Darktable and digiKam, and Google's export.
+        for notes in ["DSC_1 (1).jpg.xmp", "DSC_1 (1).jpg.json"] {
+            let plan = picked(&[(&["DSC_1 (1).jpg", "x.jpg"], &[0])], &[notes]);
+            renames(&plan, &[]);
+        }
     }
 
     #[test]
@@ -506,6 +642,8 @@ mod tests {
                 " - Copy (2) (1)",
                 "_1",
                 " 2",
+                " copy",
+                "-DESKTOP-7Q2KABC",
                 " (2019)",
             ]),
             prop::sample::select(vec!["jpg", "JPG", "heic", "png", "mov"]),
@@ -661,6 +799,12 @@ mod tests {
                 let target = path.with_file_name(&rename.new_name);
                 prop_assert_eq!(target.parent(), path.parent());
                 prop_assert_eq!(target.extension(), path.extension());
+                let group = case.report.groups.iter().find(|group| group.files.contains(&rename.file));
+                let group = &group.expect("a renamed file is in a group").files;
+                prop_assert!(plan.moves.iter().any(|m| group.contains(&m.file)));
+                let taken = case.report.files.iter().enumerate()
+                    .any(|(id, file)| !group.contains(&id) && key(&file.path) == key(&target));
+                prop_assert!(!taken, "{} is another picture's", target.display());
                 prop_assert!(disk.remove(&key(path)), "a file that is moved is not renamed");
                 prop_assert!(disk.insert(key(&target)), "{} is taken", target.display());
                 prop_assert!(key(Path::new(&target.file_stem().unwrap_or_default())) != "con");
@@ -688,16 +832,25 @@ mod tests {
         }
 
         #[test]
-        fn the_order_of_a_group_makes_no_difference(case in any_case()) {
-            let mut turned = case.report.clone();
-            for group in &mut turned.groups {
+        fn no_order_makes_a_difference(case in any_case()) {
+            let groups = case.report.groups.len();
+            let mut turned = Case { report: case.report.clone(), picks: Picks::new(), rules: case.rules.clone(), others: case.others.clone() };
+            turned.report.groups.reverse();
+            for group in &mut turned.report.groups {
                 group.files.reverse();
             }
-            for (group, turned_group) in case.report.groups.iter().zip(&turned.groups) {
-                let one = decide(&case.report, group, &case.rules, None);
-                let other = decide(&turned, turned_group, &case.rules, None);
-                prop_assert_eq!(one, other);
+            for (id, pick) in &case.picks {
+                if let Some(id) = groups.checked_sub(id + 1) {
+                    turned.picks.insert(id, pick.clone());
+                }
             }
+            let result = |plan: Plan| {
+                let moves: HashSet<_> = plan.moves.iter().map(|m| m.file).collect();
+                let renames: HashSet<_> =
+                    plan.renames.into_iter().map(|r| (r.file, r.new_name)).collect();
+                (moves, renames, plan.undecided)
+            };
+            prop_assert_eq!(result(turned.plan()), result(case.plan()));
         }
     }
 }

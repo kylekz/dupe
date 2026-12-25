@@ -603,6 +603,8 @@ mod tests {
                 " - Copy (2) (1)",
                 "_1",
                 " 2",
+                " copy",
+                "-DESKTOP-7Q2KABC",
                 " (2019)",
             ]),
             prop::sample::select(vec!["jpg", "JPG", "heic", "png", "mov"]),
@@ -785,16 +787,25 @@ mod tests {
         }
 
         #[test]
-        fn the_order_of_a_group_makes_no_difference(case in any_case()) {
-            let mut turned = case.report.clone();
-            for group in &mut turned.groups {
+        fn no_order_makes_a_difference(case in any_case()) {
+            let groups = case.report.groups.len();
+            let mut turned = Case { report: case.report.clone(), picks: Picks::new(), rules: case.rules.clone(), others: case.others.clone() };
+            turned.report.groups.reverse();
+            for group in &mut turned.report.groups {
                 group.files.reverse();
             }
-            for (group, turned_group) in case.report.groups.iter().zip(&turned.groups) {
-                let one = decide(&case.report, group, &case.rules, None);
-                let other = decide(&turned, turned_group, &case.rules, None);
-                prop_assert_eq!(one, other);
+            for (id, pick) in &case.picks {
+                if let Some(id) = groups.checked_sub(id + 1) {
+                    turned.picks.insert(id, pick.clone());
+                }
             }
+            let result = |plan: Plan| {
+                let moves: HashSet<_> = plan.moves.iter().map(|m| m.file).collect();
+                let renames: HashSet<_> =
+                    plan.renames.into_iter().map(|r| (r.file, r.new_name)).collect();
+                (moves, renames, plan.undecided)
+            };
+            prop_assert_eq!(result(turned.plan()), result(case.plan()));
         }
     }
 }

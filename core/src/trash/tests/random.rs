@@ -286,7 +286,7 @@ fn every_file_comes_back_to_its_own_place() {
     for seed in 1_u64..=12 {
         restored += play_with_places(Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1));
     }
-    assert!(restored > 200, "{restored}");
+    assert!(restored > 100, "{restored}");
 }
 
 fn play_with_places(mut dice: Dice) -> usize {

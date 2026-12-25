@@ -11,12 +11,12 @@ A page is a component in `src/pages/`. It reads the store, builds from `ui`, and
 | The page's frame | `page(header_bar().child(..), content, Some(footer_bar().child(..).into_element()))`, `wordmark()`, `title(..)`, `footer_total(figure, line, note)` |
 | Actions | `button().label(..).variant(..).size(..).icon(..).on_press(..)`, `icon_button().icon(..).label(..)` |
 | Choices | `switch()`, `checkbox()`, `radio()` and `option_card()` inside `radio_group("name")`, `segment()` inside `segments("name")` |
-| Text | `text_input()` with `.error(..)` |
-| Pictures | `thumb()`, `keep_ring()`, `badge(BadgeKind::.., ..)`, `icon(IconName::.., size)` |
+| Text | `text_input()` with `.error(..)`, or `.wrong(..)` when the page says beside it what is wrong |
+| Pictures | `sample_picture(width, Framing::WHOLE)` (part of the program), `thumb()`, `keep_ring()`, `badge(BadgeKind::.., ..)`, `icon(IconName::.., size)` |
 | Over the page | `popover()`, `dialog(open, title, on_close, content)`, `confirm(..).await`, `store.say(..)` for a notice |
 | Progress | `progress().value(Some(0.5))`, `None` while the end is unknown |
 | Colors, radii | `ground panel raise ink muted line primary inverse strip on_strip strip_muted keep …`, `radius_card …` in `tokens.rs`: pass them by name, `.bg(panel)` |
-| Type | `.type_display() .type_heading() .type_subheading() .type_body() .type_small() .type_caption()`, `.medium()`, `.semibold()` |
+| Type | `.type_display() .type_large() .type_heading() .type_subheading() .type_body() .type_small() .type_caption()`, `.medium()`, `.semibold()` |
 | Numbers, paths, dates | `crate::format` |
 | "Where should duplicates go?" | `pages/place.rs`: `place_picker().wide(true)` for the new scan's page, `place_popover()` in the review's footer |
 
@@ -63,7 +63,7 @@ The review stays mounted while the comparison or the trash folder shows, so it k
 - **An outline or the keep ring needs room**: 4 points for focus, 6 for the ring. A scroll view or `overflow_hidden()` cuts what goes past it, so put the padding inside.
 - **`thumb()` clips itself**, so the ring and the badges must be its siblings.
 - **Overlays are windows of their own**: a popover may reach past the window's edge, and its content is made at each opening.
-- **Escape and Alt+Left** come through `on_back_press` once nothing is open over the page. Do not bind Escape yourself: a bound key beats an open popover.
+- **Escape and Alt+Left** reach `on_back_press` only in nsh's main surface, and in headless tests' `app.back()`: our window is one of the app's own, so on a real desktop they do nothing by themselves. A page that can be left calls `back_keys(store, free)` (`pages/mod.rs`), `free` being false while a dialog or a popover is open: a bound key beats them.
 - **Sizes in the store are bytes**; `format::bytes` counts in 1024, as Explorer does.
 - **Long lists**: `each` makes every row. Thousands of groups need `list(count, row)`, whose rows are reused: read the item inside bindings, and keep nothing about it in the row.
 

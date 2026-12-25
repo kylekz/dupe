@@ -79,14 +79,13 @@ pub fn list_media(options: &ScanOptions, progress: &Progress) -> io::Result<List
                 .collect(),
         };
         folders.clear();
+        let known = listing.skipped.len();
         for result in results {
             folders.extend(result.folders);
             listing.files.extend(result.files);
             listing.skipped.extend(result.skipped);
         }
-        progress.update(|snapshot| {
-            snapshot.skipped = snapshot.skipped.max(listing.skipped.len());
-        });
+        progress.leave_out(listing.skipped[known..].iter().cloned());
     }
     listing.files.par_sort_unstable_by(|a, b| a.rel.cmp(&b.rel));
     listing.skipped.sort_unstable_by(|a, b| a.path.cmp(&b.path));

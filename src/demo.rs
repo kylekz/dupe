@@ -2,7 +2,9 @@
 //!
 //! `DUPE_DEMO=review cargo run`, with `start`, `scanning`, `review`,
 //! `moved` (the review after its files moved), `compare`, `trash` or
-//! `gallery`; add `,dark` or `,light` for an appearance.
+//! `gallery`; add `,dark` or `,light` for an appearance, `,large` for large
+//! text, `,no-ffmpeg` for a computer without it, and `,many` for a scan of
+//! 100,000 files.
 //!
 //! [`DemoEngine`] answers in place of `dupe_core` and never touches a file.
 //! What it decides is a stand-in, good enough for the sample groups only.
@@ -15,25 +17,31 @@ use std::{
 };
 
 use dupe_core::{
-    Format, Group, MatchLevel, MediaFile, MediaInfo, ScanReport,
+    Format, Group, MatchLevel, MediaFile, MediaInfo, ScanReport, SkipReason, Skipped,
     plan::{Picks, Plan, PlannedMove, PlannedRename},
     rules::{DecidedBy, Outcome, Rule, RuleSet},
     scan::ScanOptions,
     session::{GroupPreview, Progress, ScanError, Snapshot, Stage},
     settings::FolderSettings,
     trash::{
-        Batch, Entry, EntryState, MoveRequest, NameProblem, RenameRequest, Renamed, Report,
-        TrashPlace,
+        Batch, Entry, EntryState, MoveRequest, NameProblem, PlaceProblem, RenameRequest, Renamed,
+        Report, TrashPlace,
     },
 };
 use nsh_core::prelude::*;
 
-use crate::store::{Engine, Page, Store};
+use crate::{
+    format,
+    store::{Engine, FolderProblem, Page, Store, look_at_folder},
+};
 
 /// What `DUPE_DEMO` asks for.
 pub struct Demo {
     page: String,
     appearance: Option<Appearance>,
+    large: bool,
+    no_ffmpeg: bool,
+    many: bool,
 }
 
 /// The demo asked for in the environment, if any.
@@ -42,11 +50,17 @@ pub fn requested() -> Option<Demo> {
     let mut demo = Demo {
         page: "review".into(),
         appearance: None,
+        large: false,
+        no_ffmpeg: false,
+        many: false,
     };
     for word in asked.split(',').map(str::trim) {
         match word {
             "dark" => demo.appearance = Some(Appearance::Dark),
             "light" => demo.appearance = Some(Appearance::Light),
+            "large" => demo.large = true,
+            "no-ffmpeg" => demo.no_ffmpeg = true,
+            "many" => demo.many = true,
             "" => {}
             page => demo.page = page.to_owned(),
         }
@@ -56,7 +70,11 @@ pub fn requested() -> Option<Demo> {
 
 impl Demo {
     pub fn engine(&self) -> Arc<dyn Engine> {
-        Arc::new(DemoEngine::new(self.page == "trash"))
+        Arc::new(DemoEngine {
+            no_ffmpeg: self.no_ffmpeg,
+            many: self.many,
+            ..DemoEngine::new(self.page == "trash")
+        })
     }
 
     /// Opens the page asked for.
@@ -64,9 +82,17 @@ impl Demo {
         if let Some(appearance) = self.appearance {
             set_color_scheme(appearance);
         }
+        if self.large {
+            set_font_scale(Some(1.5));
+        }
         match self.page.as_str() {
             "start" => {}
-            "scanning" => store.pose_scan(half_way(), 110),
+            "scanning" => {
+                let progress = Progress::new();
+                progress.update(|s| *s = half_way());
+                progress.leave_out(skipped());
+                store.pose_scan(progress, 110);
+            }
             "gallery" => {
                 store.show(report());
                 store.go(Page::Gallery);
@@ -328,13 +354,97 @@ fn half_way() -> Snapshot {
             group("Camera Roll/IMG_2208.jpg", 2, MatchLevel::Resaved),
             group("Drone/clip_0031.mov", 2, MatchLevel::Identical),
         ],
-        skipped: 2,
+        skipped: 0,
     }
+}
+
+/// The files it could not open.
+fn skipped() -> [Skipped; 2] {
+    ["Camera Roll/2024/06/IMG_3312.HEIC", "Drone/DJI_0044.mov"].map(|rel| Skipped {
+        path: root().join(rel),
+        reason: SkipReason::Unreadable,
+    })
+}
+
+/// A second of a scan that finds nothing, in a folder that may go away meanwhile.
+fn no_duplicates(options: &ScanOptions, progress: &Progress) -> Result<ScanReport, ScanError> {
+    let total = 214;
+    for done in (0..=total).step_by(10) {
+        if progress.is_cancelled() {
+            return Err(ScanError::Cancelled);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        progress.update(|s| (s.stage, s.done, s.total) = (Stage::Photos, done, total));
+    }
+    let skipped = if options.root.is_dir() {
+        Vec::new()
+    } else {
+        skipped().into()
+    };
+    Ok(ScanReport {
+        root: options.root.clone(),
+        scanned: total,
+        skipped,
+        ..ScanReport::default()
+    })
+}
+
+/// A large scan at full speed, a thousand files at each of its steps.
+fn many(progress: &Progress) -> Result<ScanReport, ScanError> {
+    let end = half_way();
+    let total = 100_000;
+    let in_folders = |n: usize| {
+        format!(
+            "Camera Roll/{}/{:02}/IMG_{n:05}.jpg",
+            2000 + n / 5000,
+            n % 12
+        )
+    };
+    for depth in 0..30 {
+        std::thread::sleep(Duration::from_millis(100));
+        progress.update(|s| s.current = Some(format!("Camera Roll/{}", 1990 + depth).into()));
+        progress.leave_out((0..2000).map(|n| Skipped {
+            path: root().join(in_folders(depth * 2000 + n)),
+            reason: SkipReason::CloudOnly,
+        }));
+        if progress.is_cancelled() {
+            return Err(ScanError::Cancelled);
+        }
+    }
+    for done in (0..=total).step_by(200) {
+        if progress.is_cancelled() {
+            return Err(ScanError::Cancelled);
+        }
+        std::thread::sleep(Duration::from_millis(40));
+        progress.update(|s| {
+            s.stage = match done {
+                0..30_000 => Stage::Identical,
+                30_000..80_000 => Stage::Photos,
+                _ => Stage::Videos,
+            };
+            (s.done, s.total) = (done, total);
+            s.current = Some(in_folders(done).into());
+            s.recent = (0..8)
+                .map(|n| {
+                    let picture = &end.recent[(done / 200 + n) % end.recent.len()];
+                    picture.with_file_name(format!("{}{n}{done}.jpg", format::name(picture)))
+                })
+                .collect();
+            s.groups.extend((0..40).map(|n| GroupPreview {
+                path: root().join(in_folders(done + n)),
+                copies: 2,
+                level: MatchLevel::Identical,
+            }));
+        });
+    }
+    Ok(report())
 }
 
 pub struct DemoEngine {
     settings: Mutex<FolderSettings>,
     batches: Mutex<Vec<Batch>>,
+    no_ffmpeg: bool,
+    many: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -347,6 +457,8 @@ impl DemoEngine {
         let engine = Self {
             settings: Mutex::default(),
             batches: Mutex::default(),
+            no_ffmpeg: false,
+            many: false,
         };
         if moved {
             let report = report();
@@ -511,8 +623,37 @@ impl Engine for DemoEngine {
         Ok(())
     }
 
-    /// Five seconds of a scan that looks like one.
-    fn scan(&self, _: &ScanOptions, progress: &Progress) -> Result<ScanReport, ScanError> {
+    /// The sample folder is always there; any other one is really looked at.
+    fn check_folder(&self, folder: &Path) -> Result<(), FolderProblem> {
+        if folder == root() {
+            Ok(())
+        } else {
+            look_at_folder(folder)
+        }
+    }
+
+    fn check_place(&self, folder: &Path, place: &TrashPlace) -> Result<(), PlaceProblem> {
+        match place {
+            TrashPlace::Folder { path } if folder.starts_with(path) => {
+                Err(PlaceProblem::HoldsScanned)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn has_ffmpeg(&self) -> bool {
+        !self.no_ffmpeg
+    }
+
+    /// Five seconds of a scan that looks like one. Any folder but the sample
+    /// has no duplicates.
+    fn scan(&self, options: &ScanOptions, progress: &Progress) -> Result<ScanReport, ScanError> {
+        if options.root != root() {
+            return no_duplicates(options, progress);
+        }
+        if self.many {
+            return many(progress);
+        }
         let end = half_way();
         let steps = 50;
         for step in 1..=steps {
@@ -520,6 +661,9 @@ impl Engine for DemoEngine {
                 return Err(ScanError::Cancelled);
             }
             std::thread::sleep(Duration::from_millis(100));
+            if step == 10 {
+                progress.leave_out(skipped());
+            }
             progress.update(|s| {
                 s.stage = match step {
                     0..5 => Stage::Listing,
@@ -530,7 +674,8 @@ impl Engine for DemoEngine {
                 if step >= 5 {
                     s.total = end.total;
                     s.done = end.total * step / steps;
-                    s.current = end.recent.get(step % 4).cloned();
+                    let current = end.recent.get(step % 4);
+                    s.current = current.and_then(|p| Some(p.strip_prefix(root()).ok()?.into()));
                     s.recent = end.recent[..(step / 5).min(4)].to_vec();
                     s.groups = end.groups[..(step / 8).min(5)].to_vec();
                 }

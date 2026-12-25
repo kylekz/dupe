@@ -221,6 +221,7 @@ fn a_folder_that_cannot_be_read_is_reported_and_the_rest_is_listed() {
             }]
         );
         assert_eq!(progress.snapshot().skipped, 1);
+        progress.left_out(|files| assert_eq!(files, listing.skipped));
         assert!(as_root.is_err());
     }
 }

@@ -45,11 +45,12 @@ pub enum FolderState {
 pub fn look_at_folder(folder: &Path) -> Result<(), FolderProblem> {
     match std::fs::read_dir(folder) {
         Ok(_) => Ok(()),
-        Err(error) => Err(match error.kind() {
-            io::ErrorKind::NotFound => FolderProblem::Missing,
-            io::ErrorKind::NotADirectory => FolderProblem::NotAFolder,
-            _ => FolderProblem::Unreadable,
-        }),
+        // Windows has more than one error for listing a file.
+        Err(_) if std::fs::metadata(folder).is_ok_and(|it| !it.is_dir()) => {
+            Err(FolderProblem::NotAFolder)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(FolderProblem::Missing),
+        Err(_) => Err(FolderProblem::Unreadable),
     }
 }
 

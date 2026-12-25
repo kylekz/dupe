@@ -472,7 +472,8 @@ fn half_way() -> Snapshot {
 /// The files it could not open.
 fn skipped() -> [Skipped; 2] {
     ["Camera Roll/2024/06/IMG_3312.HEIC", "Drone/DJI_0044.mov"].map(|rel| Skipped {
-        path: root().join(rel),
+        // With the system's own separators, as a scan has them.
+        path: root().join(rel).components().collect(),
         reason: SkipReason::Unreadable,
     })
 }

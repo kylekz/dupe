@@ -191,7 +191,7 @@ pub(super) fn load_all(folder: &Path) -> Vec<Record> {
             path.extension()
                 .is_some_and(|extension| extension == "json")
         })
-        .filter_map(|path| serde_json::from_slice(&fs::read(path).ok()?).ok())
+        .filter_map(|path| serde_json::from_slice(&disk::read_whole(&path).ok()?).ok())
         .collect();
     records.sort_by_key(|record| std::cmp::Reverse(record.order));
     records

@@ -334,7 +334,7 @@ impl From<io::Error> for Stop {
 pub(super) struct Mover<'a> {
     /// Where the notes go.
     notes: &'a Path,
-    pub patience: Patience,
+    patience: Patience,
 }
 
 impl<'a> Mover<'a> {

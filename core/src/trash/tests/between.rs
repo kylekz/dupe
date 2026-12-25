@@ -9,10 +9,7 @@ fn no_space() -> io::Error {
 }
 
 fn restore(world: &World, batch: &Batch) -> Report {
-    world
-        .journal()
-        .restore(&batch.id, &trashed(batch))
-        .unwrap()
+    world.journal().restore(&batch.id, &trashed(batch)).unwrap()
 }
 
 /// The records deleted by hand while files move: they are written again.
@@ -114,6 +111,9 @@ fn a_file_that_does_not_fit_does_not_stop_the_others() {
     let (batch, report) = fault::with(too_large_at(1), || world.run(&in_scanned(), &moves));
     assert_eq!(report.failed, [(moves[0].path.clone(), Trouble::DiskFull)]);
     assert_eq!(batch.entries.len(), 2);
+    assert!(!world.files().keys().any(|name| name.contains(".part")));
+    assert_eq!(world.journal().batches(), std::slice::from_ref(&batch));
+    world.assert_journal_is_clean();
 
     let report = fault::with(too_large_at(1), || restore(&world, &batch));
     assert_eq!(
@@ -184,7 +184,9 @@ fn a_restored_file_does_not_pass_for_the_kept_one() {
 
     let report = restore(&world, &second);
     assert_eq!(report.elsewhere[0].to, world.path("photo (restored).jpg"));
-    assert_eq!(restore(&world, &first).failed, []);
+    let rest = &first.entries[1].trashed;
+    let report = journal.restore(&first.id, std::slice::from_ref(rest));
+    assert_eq!(report.unwrap().failed, []);
     assert_eq!(world.files().len(), 4);
 }
 

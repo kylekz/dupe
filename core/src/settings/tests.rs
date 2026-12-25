@@ -84,14 +84,17 @@ fn a_damaged_file_is_kept() {
     let at = |name: &str| fs::read_to_string(folder.path().join(name)).unwrap();
     for text in [r#"{"last_folder": "C:"#, "", "[]"] {
         fs::write(&file, text).unwrap();
-        assert_eq!(Settings::load(&file), Settings::default());
-        assert!(!file.exists());
+        // One copy, however often the app starts before it saves.
+        for _ in 0..3 {
+            assert_eq!(Settings::load(&file), Settings::default());
+        }
     }
     assert_eq!(at("settings.json.bad"), r#"{"last_folder": "C:"#);
     assert_eq!(at("settings.json.bad2"), "");
     assert_eq!(at("settings.json.bad3"), "[]");
     Settings::default().save(&file).unwrap();
     assert_eq!(Settings::load(&file), Settings::default());
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 4);
 }
 
 #[test]
@@ -138,7 +141,12 @@ fn other_versions_are_read_field_by_field() {
         ..FolderSettings::default()
     };
     assert_eq!(read.of(Path::new("/a")), expected);
-    assert!(file.exists());
+    // The next save drops what this version does not know, so there is a copy.
+    read.save(&file).unwrap();
+    assert_eq!(Settings::load(&file), read);
+    let kept = fs::read_to_string(folder.path().join("settings.json.bad")).unwrap();
+    assert_eq!(kept, format!("\u{feff}{text}"));
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
 }
 
 #[cfg(unix)]

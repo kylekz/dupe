@@ -56,25 +56,34 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Reads `file`; the defaults when it is missing or damaged (a damaged one is
-    /// kept beside it as `.bad`). What another version wrote and this one does
-    /// not know falls back to its default, field by field.
+    /// Reads `file`; the defaults when it is missing or damaged. What another
+    /// version wrote and this one does not know falls back to its default, field
+    /// by field. Whenever something in the file would not outlive the next
+    /// [`save`](Self::save), a copy of it is kept beside it as `.bad`.
     pub fn load(file: &Path) -> Self {
         let text = match read_whole(file) {
             Ok(text) => text,
             Err(error) => {
                 if error.kind() != io::ErrorKind::NotFound {
-                    set_aside(file);
+                    set_aside(file, None);
                 }
                 return Self::default();
             }
         };
         // Notepad puts a byte order mark in front.
-        let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text);
-        let Ok(mut fields) = serde_json::from_slice::<Map<String, Value>>(text) else {
-            set_aside(file);
-            return Self::default();
+        let json = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text);
+        let written = serde_json::from_slice(json).unwrap_or(Value::Null);
+        let settings = match &written {
+            Value::Object(fields) => Self::read(fields.clone()),
+            _ => Self::default(),
         };
+        if !serde_json::to_value(&settings).is_ok_and(|kept| has_all(&kept, &written)) {
+            set_aside(file, Some(&text));
+        }
+        settings
+    }
+
+    fn read(mut fields: Map<String, Value>) -> Self {
         let folders = match fields.remove("folders") {
             Some(Value::Object(folders)) => folders,
             _ => Map::new(),
@@ -89,15 +98,12 @@ impl Settings {
         settings
     }
 
-    /// Writes `file` whole or not at all.
+    /// Writes `file` whole or not at all, and makes its folder when there is none.
     pub fn save(&self, file: &Path) -> io::Result<()> {
         let mut settings = self.clone();
         for folder in settings.folders.values_mut() {
             // JSON has no way to write these, and one must not keep the rest from being saved.
             (folder.rules.preferred_folders).retain(|folder| folder.to_str().is_some());
-        }
-        if let Some(folder) = file.parent() {
-            std::fs::create_dir_all(folder)?;
         }
         write_whole(file, &serde_json::to_vec_pretty(&settings)?)
     }
@@ -122,6 +128,16 @@ impl Settings {
         let folder = paths::key(folder);
         self.folders.insert(folder.clone(), settings);
         self.recent = Some(folder);
+    }
+}
+
+/// Whether everything in `old` is in `new` too.
+fn has_all(new: &Value, old: &Value) -> bool {
+    match (new, old) {
+        (Value::Object(new), Value::Object(old)) => {
+            (old.iter()).all(|(name, old)| new.get(name).is_some_and(|new| has_all(new, old)))
+        }
+        _ => new == old,
     }
 }
 

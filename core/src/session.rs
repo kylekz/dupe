@@ -45,9 +45,13 @@ pub struct GroupPreview {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
     pub stage: Stage,
-    /// Files read so far, of `total`. Never goes down; `total` is 0 until listing ends.
+    /// Files read so far, of `total`, or known not to need it. Never goes down; `total` is
+    /// 0 until listing ends.
     pub done: usize,
     pub total: usize,
+    /// How much of the work is done, from 0 to 1: a video takes longer than a photo, and
+    /// most photos are read twice. Never goes down.
+    pub share: f32,
     /// The file being read, relative to the root.
     pub current: Option<PathBuf>,
     /// The last few files read, newest last.
@@ -204,6 +208,11 @@ impl Scan<'_> {
         let share = |i: usize| shares[i] / shares.iter().sum::<f64>();
 
         self.meter.start(Stage::Identical, share(0), hash_cost);
+        if !by_looks {
+            let mut alone = vec![true; self.files.len()];
+            hashing.iter().for_each(|&i| alone[i] = false);
+            self.meter.count((0..alone.len()).filter(|&i| alone[i]));
+        }
         let sets = self.identical(&hashing)?;
         let mut found: Vec<Found> = Vec::new();
         let mut videos_need_ffmpeg = false;
@@ -293,6 +302,7 @@ impl Scan<'_> {
             .unchanged(file)
             .and_then(|()| read(&self.files[file]).map_err(|_| SkipReason::Unreadable))
             .and_then(|value| self.unchanged(file).map(|()| value));
+        self.meter.count([file]);
         match result {
             Ok(value) => Some(value),
             Err(_) if self.progress.is_cancelled() => None,
@@ -503,6 +513,7 @@ impl Scan<'_> {
         level: MatchLevel,
     ) -> Result<(Vec<Found>, bool), ScanError> {
         if videos.len() < 2 {
+            self.meter.count(videos.iter().map(|&s| sets[s][0]));
             return Ok((Vec::new(), false));
         }
         let ffmpeg = (self.find_ffmpeg)();
@@ -541,6 +552,9 @@ impl Scan<'_> {
             .collect();
         readings.sort_unstable();
         readings.dedup();
+        let is_alone = |i: &usize| readings.binary_search_by_key(i, |r| r.0).is_err();
+        let alone = (0..videos.len()).filter(is_alone);
+        self.meter.count(alone.map(|i| sets[videos[i]][0]));
         let shelf: Shelf<(usize, u64), Clip> = Shelf::new(384 << 20);
         let look = |i: usize, ms: u64| -> Option<Arc<Clip>> {
             shelf.get((i, ms), Clip::bytes, || {
@@ -791,6 +805,7 @@ impl Scan<'_> {
         self.progress.update(|s| {
             s.stage = Stage::Done;
             s.done = s.total;
+            s.share = 1.0;
             s.current = None;
         });
         Ok(ScanReport {
@@ -901,7 +916,8 @@ impl<K: Copy + Eq + Hash, T> Shelf<K, T> {
 /// Turns work of very different kinds into one bar that only moves forward.
 struct Meter<'a> {
     progress: &'a Progress,
-    total: usize,
+    /// Which files count as read.
+    read: Mutex<Vec<bool>>,
     /// Where the running stage starts and ends (parts of the whole), and its work.
     stage: Mutex<(f64, f64, f64)>,
     /// Work done in the running stage, in thousandths of a unit.
@@ -919,7 +935,7 @@ impl<'a> Meter<'a> {
         progress.update(|s| s.total = total);
         Self {
             progress,
-            total,
+            read: Mutex::new(vec![false; total]),
             stage: Mutex::new((0.0, 0.0, 1.0)),
             work: AtomicU64::new(0),
             compared: AtomicUsize::new(0),
@@ -931,11 +947,21 @@ impl<'a> Meter<'a> {
         *now = (now.1, now.1 + share, work.max(1e-9));
         self.work.store(0, Ordering::Relaxed);
         self.compared.store(0, Ordering::Relaxed);
-        let done = (now.0 * self.total as f64) as usize;
+        let from = now.0 as f32;
         self.progress.update(|s| {
             s.stage = stage;
-            s.done = s.done.max(done.min(s.total));
+            s.share = s.share.max(from.min(1.0));
         });
+    }
+
+    /// Counts files as read, each once.
+    fn count(&self, files: impl IntoIterator<Item = FileId>) {
+        let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        let new = files
+            .into_iter()
+            .filter(|&file| !std::mem::replace(&mut read[file], true));
+        let new = new.count();
+        self.progress.update(|s| s.done += new);
     }
 
     /// Corrects the work the running stage holds, once it is known.
@@ -968,10 +994,9 @@ impl<'a> Meter<'a> {
     /// Moves the bar to `part` of the running stage.
     fn show(&self, file: &MediaFile, part: f64) {
         let (from, to, _) = *self.stage.lock().unwrap_or_else(PoisonError::into_inner);
-        let part = from + (to - from) * part;
-        let done = ((part * self.total as f64) as usize).min(self.total);
+        let share = (from + (to - from) * part) as f32;
         self.progress.update(|s| {
-            s.done = s.done.max(done);
+            s.share = s.share.max(share.min(1.0));
             if s.recent.last() != Some(&file.rel) {
                 s.recent.push(file.rel.clone());
                 if s.recent.len() > RECENT {

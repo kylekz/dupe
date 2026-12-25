@@ -344,6 +344,37 @@ fn videos_ask_for_ffmpeg_only_when_it_would_help() {
     ));
 }
 
+/// The count is of files, and the bar of work: three photos are read long before two
+/// videos, but they are three of five.
+#[test]
+fn files_are_counted_and_work_is_shared_out() {
+    static SEEN: Mutex<Option<Progress>> = Mutex::new(None);
+    static AT_VIDEOS: Mutex<Option<Snapshot>> = Mutex::new(None);
+    let folder = Folder::new();
+    let photo = jpeg(&picture(1, 640, 480), 90);
+    folder.put("a.jpg", &photo);
+    folder.put("a (1).jpg", &photo);
+    folder.put("b.jpg", &jpeg(&picture(2, 640, 480), 90));
+    folder.put("a.mp4", b"not a video");
+    folder.put("b.mp4", b"not a video either");
+    let progress = Progress::new();
+    *SEEN.lock().unwrap() = Some(progress.clone());
+    let look = || {
+        *AT_VIDEOS.lock().unwrap() = SEEN.lock().unwrap().as_ref().map(Progress::snapshot);
+        None
+    };
+    run(&folder.options(MatchLevel::Resaved), &progress, look).expect("it can be scanned");
+    let then = AT_VIDEOS
+        .lock()
+        .unwrap()
+        .take()
+        .expect("videos were looked at");
+    assert_eq!((then.done, then.total, then.groups.len()), (3, 5, 1));
+    assert!(then.share > 0.0 && then.share < 0.1, "{}", then.share);
+    let end = progress.snapshot();
+    assert_eq!((end.done, end.share), (5, 1.0));
+}
+
 /// Films of a moving picture, and what people do to them.
 #[test]
 fn videos_match_when_saved_again_and_not_when_changed() {

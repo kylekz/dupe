@@ -467,6 +467,7 @@ fn half_way() -> Snapshot {
         stage: Stage::Photos,
         done: 6204,
         total: 11_380,
+        share: 0.55,
         current: Some("Camera Roll/2024/08/IMG_4410 (1).HEIC".into()),
         recent: [
             "Exports/dunes_final.png",
@@ -504,7 +505,10 @@ fn no_duplicates(options: &ScanOptions, progress: &Progress) -> Result<ScanRepor
             return Err(ScanError::Cancelled);
         }
         std::thread::sleep(Duration::from_millis(50));
-        progress.update(|s| (s.stage, s.done, s.total) = (Stage::Photos, done, total));
+        progress.update(|s| {
+            (s.stage, s.done, s.total) = (Stage::Photos, done, total);
+            s.share = done as f32 / total as f32;
+        });
     }
     let skipped = if options.root.is_dir() {
         Vec::new()
@@ -553,6 +557,7 @@ fn many(progress: &Progress) -> Result<ScanReport, ScanError> {
                 _ => Stage::Videos,
             };
             (s.done, s.total) = (done, total);
+            s.share = done as f32 / total as f32;
             s.current = Some(in_folders(done).into());
             s.recent = (0..8)
                 .map(|n| {
@@ -816,6 +821,7 @@ impl Engine for DemoEngine {
                 if step >= 5 {
                     s.total = end.total;
                     s.done = end.total * step / steps;
+                    s.share = step as f32 / steps as f32;
                     let current = end.recent.get(step % 4);
                     s.current = current.and_then(|p| Some(p.strip_prefix(root()).ok()?.into()));
                     s.recent = end.recent[..(step / 5).min(4)].to_vec();

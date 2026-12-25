@@ -19,7 +19,7 @@ use crate::format;
 pub(super) struct Scan {
     progress: Progress,
     /// When files started to be read, and how many were done then.
-    pace: Option<(Instant, usize)>,
+    pace: Option<(Instant, f32)>,
 }
 
 /// What a scan is doing, in the order it does it.
@@ -127,20 +127,18 @@ impl Store {
             let scan = scan.as_mut()?;
             let snapshot = scan.progress.snapshot();
             if snapshot.total > 0 && scan.pace.is_none() {
-                scan.pace = Some((Instant::now(), snapshot.done));
+                scan.pace = Some((Instant::now(), snapshot.share));
             }
             Some((snapshot, scan.pace))
         });
         let Some((snapshot, pace)) = snapshot else {
             return;
         };
-        let left = pace.and_then(|(since, done)| {
-            let seconds = since.elapsed().as_secs_f64();
-            let read = snapshot.done.checked_sub(done).filter(|n| *n > 0)?;
+        let left = pace.and_then(|(since, from)| {
+            let seconds = since.elapsed().as_secs_f32();
+            let done = snapshot.share - from;
             // The first seconds say little about the rest.
-            (seconds > 3.0).then(|| {
-                (seconds / read as f64 * snapshot.total.saturating_sub(snapshot.done) as f64) as u64
-            })
+            (seconds > 3.0 && done > 0.0).then(|| (seconds / done * (1.0 - snapshot.share)) as u64)
         });
         batch(|| {
             self.seconds_left.set(left);

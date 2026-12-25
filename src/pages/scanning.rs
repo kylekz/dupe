@@ -128,7 +128,6 @@ fn row() -> View {
 const CALM: Duration = Duration::from_millis(400);
 
 fn running(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoElement {
-    let total = move || store.snapshot(|s| s.total);
     let title = move || {
         let (stage, done, total) = store.snapshot(|s| (s.stage, s.done, s.total));
         match stage {
@@ -179,10 +178,11 @@ fn running(store: Store, skipped: Signal<Option<LeftOut>>) -> impl IntoElement {
                             },
                         )),
                 )
-                .child(progress().label("Files read").value(move || match total() {
-                    0 => None,
-                    total => Some(store.snapshot(|s| s.done) as f32 / total as f32),
-                }))
+                .child(
+                    progress()
+                        .label("Scan")
+                        .value(move || store.snapshot(|s| (s.total > 0).then_some(s.share))),
+                )
                 .child(strip_of_pictures())
                 .child(
                     text(move || or_blank(calm.with(|c| c.0.clone()).into()))

@@ -148,19 +148,21 @@ fn canon_mp4_files_name_their_camera() {
 /// the copy must not seem to have more of them.
 #[test]
 fn a_copy_does_not_gain_pixels_by_naming_their_shape() {
-    let width_with = |name: &str, changes: &[[&[u8; 4]; 2]]| {
-        let mut file = std::fs::read(sample(name)).unwrap();
-        for [old, new] in changes {
-            let at = file.windows(4).rposition(|bytes| bytes == *old).unwrap();
-            file[at..at + 4].copy_from_slice(*new);
-        }
-        probe_bytes(file).width
-    };
-    // DV tapes: 4:3 or 16:9, and only the video itself says which.
-    assert_eq!(width_with("clip.avi", &[[b"FMP4", b"dvsd"]]), None);
-    // Old phones: always 12:11.
-    let phone: &[[&[u8; 4]; 2]] = &[[b"avc1", b"s263"], [b"pasp", b"free"]];
-    assert_eq!(width_with("clip.mp4", phone), Some(70));
+    let after =
+        |file: &[u8], name: &[u8; 4]| file.windows(4).rposition(|bytes| bytes == name).unwrap() + 4;
+    // A tape: 4:3 or 16:9, and only the video itself says which.
+    let mut tape = std::fs::read(sample("clip.avi")).unwrap();
+    let at = after(&tape, b"strf") + 8;
+    tape[at..at + 2].copy_from_slice(&720u16.to_le_bytes());
+    tape[at + 4..at + 6].copy_from_slice(&576u16.to_le_bytes());
+    assert_eq!(probe_bytes(tape).width, None);
+    // An old phone: always 12:11.
+    let mut phone = std::fs::read(sample("clip.mp4")).unwrap();
+    for (old, new) in [(b"avc1", b"s263"), (b"pasp", b"free")] {
+        let at = after(&phone, old);
+        phone[at - 4..at].copy_from_slice(new);
+    }
+    assert_eq!(probe_bytes(phone).width, Some(70));
 }
 
 #[test]

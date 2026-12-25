@@ -34,8 +34,10 @@ use source::{Parsed, Source, Span, Stop, tolerate};
 /// Reads what the headers say. Fields it cannot tell stay `None`; errors only
 /// when the file cannot be opened or read.
 ///
-/// The content decides what kind of file it is, not the format its name gives. A photo's `taken_ms` is the camera's clock; a video's is UTC, which is
-/// all most of them record. The day a video was converted does not count.
+/// The content decides what kind of file it is, not the format its name gives.
+///
+/// A photo's `taken_ms` is the camera's clock; a video's is UTC, which is all most
+/// of them record. The day a video was converted does not count.
 pub fn probe(path: &Path, _format: Format) -> io::Result<MediaInfo> {
     let file = File::open(path)?;
     // It may have gone to the cloud since it was listed.
@@ -64,7 +66,7 @@ fn read(source: &mut Source, info: &mut MediaInfo) -> Parsed<()> {
     let head = source.some(whole, 16)?;
     let kind = head.get(4..8).unwrap_or_default();
     match head.as_slice() {
-        [0xFF, 0xD8, 0xFF, ..] => jpeg(source, whole, info).map(|_| ()),
+        [0xFF, 0xD8, 0xFF, ..] => jpeg(source, info),
         [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n', ..] => png(source, info),
         [b'G', b'I', b'F', b'8', ..] => {
             let size = (u64::from(source.u16le(6)?), u64::from(source.u16le(8)?));
@@ -133,10 +135,10 @@ fn square_pixels(size: (u64, u64), pixel: (u64, u64)) -> (u64, u64) {
     }
 }
 
-/// Reads a JPEG up to its size. Gives whether it is shown on its side.
-fn jpeg(source: &mut Source, span: Span, info: &mut MediaInfo) -> Parsed<bool> {
+/// Reads a JPEG up to its size, which comes after its notes.
+fn jpeg(source: &mut Source, info: &mut MediaInfo) -> Parsed<()> {
     let mut sideways = false;
-    let mut at = span.start + 2;
+    let mut at = 2;
     loop {
         // Some writers leave stray bytes before a marker, or several 0xFF.
         while source.u8(at)? != 0xFF {
@@ -153,19 +155,19 @@ fn jpeg(source: &mut Source, span: Span, info: &mut MediaInfo) -> Parsed<bool> {
             continue;
         }
         if matches!(marker, 0xD9 | 0xDA) {
-            return Ok(sideways);
+            return Ok(());
         }
         let len = u64::from(source.u16be(at + 1)?);
         let segment = Span {
             start: body,
-            end: (at + 1 + len.max(2)).min(span.end),
+            end: at + 1 + len.max(2),
         };
         match marker {
             0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => {
                 let height = u64::from(source.u16be(body + 1)?);
                 let width = u64::from(source.u16be(body + 3)?);
                 set_size(info, Some((width, height)), sideways);
-                return Ok(sideways);
+                return Ok(());
             }
             0xE1 if tolerate(source.bytes(body))? == Some(*b"Exif\0\0") => {
                 sideways = tolerate(exif::notes(source, segment, info))?.unwrap_or(sideways);

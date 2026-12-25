@@ -1,27 +1,38 @@
 //! The keep rules: asked in order, the first that separates the copies decides.
 
-use std::path::PathBuf;
+use std::{
+    cmp::Reverse,
+    path::{Component, Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{FileId, Group, ScanReport};
+use crate::{FileId, Format, Group, MatchLevel, MediaFile, MediaInfo, ScanReport, names};
 
+/// A copy loses to a rule only when it is known to be worse than another one. What a
+/// rule needs may be unknown for a copy (a header that could not be read, no usable
+/// date): that copy stays in the running, and pushes no other one out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Rule {
-    /// Most pixels.
+    /// Most pixels. Unknown when the headers did not say.
     Resolution,
     /// RAW, HEIC, AVIF, PNG/TIFF/BMP, JPEG, WebP, GIF. Videos always tie.
     Format,
     /// Most bytes, within 3 %. Skipped while the copies left are of different
-    /// formats: a JPEG made from a HEIC is larger and worse.
+    /// formats: a JPEG made from a HEIC is larger and worse. The formats dupe has one
+    /// name for, RAW and the rarer videos, are told apart by the extension here.
     Size,
-    /// Most of: date taken, camera, location.
+    /// Most of: date taken, camera, location. Unknown when nothing at all could be
+    /// read from the headers.
     Metadata,
-    /// No copy mark ([`crate::names`]).
+    /// No copy mark ([`crate::names`]). When all have one, the fewest:
+    /// `Holiday (12).jpg` wins over `Holiday (12) - Copy.jpg`.
     CleanName,
-    /// The earliest of [`RuleSet::preferred_folders`] that holds the file.
+    /// The earliest of [`RuleSet::preferred_folders`] that holds the file. In none
+    /// of them comes last.
     PreferredFolder,
-    /// Earliest last write time.
+    /// Earliest last write time. Unknown when it is before 2 January 1980: that is
+    /// the date of an unset clock, or of a file unpacked from an archive without dates.
     Older,
 }
 
@@ -42,7 +53,8 @@ impl Rule {
 pub struct RuleSet {
     /// The rules in use, first asked first. No rule twice.
     pub order: Vec<Rule>,
-    /// Folders relative to the scanned folder, best first. Each covers what is inside it.
+    /// Folders relative to the scanned folder, best first. Each covers what is
+    /// inside it. Compared without case; an empty path is the scanned folder itself.
     pub preferred_folders: Vec<PathBuf>,
     /// Drop the copy mark from the kept file's name when the plain name is free.
     pub tidy_names: bool,
@@ -82,12 +94,593 @@ pub enum Outcome {
 
 /// Decides `group`. `pick` is the user's own choice of files to keep, which
 /// wins over every rule; an empty pick, or one with files of other groups only, is ignored.
+/// Files of other groups in a pick do not count.
+///
+/// The order of the files in the group makes no difference.
 pub fn decide(
     report: &ScanReport,
     group: &Group,
     rules: &RuleSet,
     pick: Option<&[FileId]>,
 ) -> Outcome {
-    let _ = (report, group, rules, pick);
-    todo!()
+    let picked: Vec<FileId> = group
+        .files
+        .iter()
+        .copied()
+        .filter(|file| pick.is_some_and(|pick| pick.contains(file)))
+        .collect();
+    if !picked.is_empty() {
+        return Outcome::Keep {
+            files: picked,
+            by: DecidedBy::You,
+        };
+    }
+    if group.level == MatchLevel::Similar {
+        return Outcome::Undecided;
+    }
+    let mut left = group.files.clone();
+    for &rule in &rules.order {
+        left = best(report, group, rules, rule, left);
+        if left.len() == 1 {
+            return Outcome::Keep {
+                files: left,
+                by: DecidedBy::Rule(rule),
+            };
+        }
+    }
+    Outcome::Undecided
+}
+
+/// The copies of `left` that `rule` has nothing against: never none of them.
+fn best(
+    report: &ScanReport,
+    group: &Group,
+    rules: &RuleSet,
+    rule: Rule,
+    left: Vec<FileId>,
+) -> Vec<FileId> {
+    let file = |id: FileId| &report.files[id];
+    match rule {
+        Rule::Resolution => highest(left, |id| {
+            file(id).info.pixels().filter(|&pixels| pixels > 0)
+        }),
+        Rule::Format => highest(left, |id| quality(file(id).format)),
+        Rule::Size => largest(report, left),
+        Rule::Metadata => highest(left, |id| {
+            let info = &file(id).info;
+            let read = *info != MediaInfo::default();
+            read.then(|| {
+                u8::from(info.taken_ms.is_some())
+                    + u8::from(info.has_camera)
+                    + u8::from(info.has_location)
+            })
+        }),
+        Rule::CleanName => {
+            let names: Vec<String> = group.files.iter().map(|&id| file(id).name()).collect();
+            let siblings = names::Stems::of(&names);
+            highest(left, |id| {
+                Some(Reverse(names::unmarked(&file(id).name(), &siblings).len()))
+            })
+        }
+        Rule::PreferredFolder => highest(left, |id| {
+            let place = rules
+                .preferred_folders
+                .iter()
+                .position(|folder| holds(folder, file(id)));
+            Some(Reverse(place.unwrap_or(usize::MAX)))
+        }),
+        Rule::Older => highest(left, |id| {
+            file(id)
+                .modified_ms
+                .filter(|&time| time >= FIRST_REAL_DATE_MS)
+                .map(Reverse)
+        }),
+    }
+}
+
+/// 2 January 1980 in UTC, which is past 1 January everywhere: zip files and FAT
+/// drives write that day when they have no date.
+const FIRST_REAL_DATE_MS: i64 = 315_619_200_000;
+
+/// The files with the highest score, and those whose score is not known.
+fn highest<T: Ord>(left: Vec<FileId>, score: impl Fn(FileId) -> Option<T>) -> Vec<FileId> {
+    let scores: Vec<Option<T>> = left.iter().map(|&id| score(id)).collect();
+    let top = scores.iter().flatten().max();
+    left.into_iter()
+        .zip(&scores)
+        .filter(|(_, score)| score.is_none() || score.as_ref() == top)
+        .map(|(id, _)| id)
+        .collect()
+}
+
+fn largest(report: &ScanReport, left: Vec<FileId>) -> Vec<FileId> {
+    let file = |id: FileId| &report.files[id];
+    let one_format = left
+        .windows(2)
+        .all(|pair| same_format(file(pair[0]), file(pair[1])));
+    let top = left.iter().map(|&id| file(id).size).max();
+    match top {
+        Some(top) if one_format => left
+            .into_iter()
+            .filter(|&id| u128::from(file(id).size) * 100 >= u128::from(top) * 97)
+            .collect(),
+        _ => left,
+    }
+}
+
+fn same_format(a: &MediaFile, b: &MediaFile) -> bool {
+    let extension = |file: &MediaFile| {
+        file.path
+            .extension()
+            .map(|extension| names::folded(&extension.to_string_lossy()))
+    };
+    a.format == b.format
+        && match a.format {
+            Format::Raw | Format::OtherVideo => extension(a) == extension(b),
+            _ => true,
+        }
+}
+
+/// How much of the picture a format keeps, or `None` for a video: its container says nothing.
+fn quality(format: Format) -> Option<u8> {
+    Some(match format {
+        Format::Raw => 6,
+        Format::Heic => 5,
+        Format::Avif => 4,
+        Format::Png | Format::Tiff | Format::Bmp => 3,
+        Format::Jpeg => 2,
+        Format::Webp => 1,
+        Format::Gif => 0,
+        Format::Mp4
+        | Format::Mov
+        | Format::Mkv
+        | Format::Webm
+        | Format::Avi
+        | Format::OtherVideo => return None,
+    })
+}
+
+/// Whether `file` is in `folder` or in a folder inside it.
+fn holds(folder: &Path, file: &MediaFile) -> bool {
+    let mut inside = file.folder().components();
+    folder
+        .components()
+        .filter(|part| *part != Component::CurDir)
+        .all(|part| {
+            inside.next().is_some_and(|own| {
+                names::same(
+                    &part.as_os_str().to_string_lossy(),
+                    &own.as_os_str().to_string_lossy(),
+                )
+            })
+        })
+}
+
+/// The design's sample folder, for tests here and in [`crate::plan`].
+#[cfg(test)]
+pub(crate) mod sample {
+    use std::path::Path;
+
+    use crate::{Format, Group, MatchLevel, MediaFile, MediaInfo, ScanReport};
+
+    /// Midnight UTC of a date after 2000, good enough to tell which is earlier.
+    fn day(date: i64) -> i64 {
+        let (year, month, day) = (date / 10_000, date / 100 % 100, date % 100);
+        ((year - 1970) * 372 + (month - 1) * 31 + day) * 86_400_000
+    }
+
+    /// A file at `rel`, `size` in tenths of a megabyte.
+    pub fn file(rel: &str, (w, h): (u32, u32), size: u64, date: i64, meta: bool) -> MediaFile {
+        MediaFile {
+            path: Path::new("/pictures").join(rel),
+            rel: rel.into(),
+            format: Format::of(Path::new(rel)).expect("a photo or video"),
+            size: size * 100_000,
+            modified_ms: Some(day(date)),
+            info: MediaInfo {
+                width: Some(w),
+                height: Some(h),
+                duration_ms: None,
+                taken_ms: meta.then_some(day(date)),
+                has_camera: meta,
+                has_location: meta,
+            },
+        }
+    }
+
+    /// One group per item.
+    pub fn report(groups: Vec<(MatchLevel, Vec<MediaFile>)>) -> ScanReport {
+        let mut report = ScanReport {
+            root: "/pictures".into(),
+            ..ScanReport::default()
+        };
+        for (level, files) in groups {
+            let first = report.files.len();
+            report.files.extend(files);
+            report.groups.push(Group {
+                level,
+                files: (first..report.files.len()).collect(),
+            });
+        }
+        report.scanned = report.files.len();
+        report
+    }
+
+    pub fn design() -> ScanReport {
+        use MatchLevel::{Identical, Resaved};
+        let (large, small) = ((6000, 4000), (2048, 1536));
+        report(vec![
+            (
+                Resaved,
+                vec![
+                    file(
+                        "Camera Roll/IMG_4410 (1).HEIC",
+                        (4032, 3024),
+                        29,
+                        20240817,
+                        true,
+                    ),
+                    file("Downloads/IMG_4410.jpg", small, 11, 20240902, false),
+                    file("Downloads/IMG_4410 - Copy.jpg", small, 11, 20240903, false),
+                ],
+            ),
+            (
+                Identical,
+                vec![
+                    file("Iceland 2023/DSC_0871.jpg", large, 126, 20230611, true),
+                    file("To print/DSC_0871.jpg", large, 126, 20230611, true),
+                ],
+            ),
+            (
+                Identical,
+                vec![
+                    file("Iceland 2023/DSC_0192.jpg", large, 142, 20230614, true),
+                    file("Iceland 2023/DSC_0192 (1).jpg", large, 142, 20230702, true),
+                    file("Downloads/DSC_0192 (2).jpg", large, 142, 20231120, true),
+                ],
+            ),
+            (
+                Resaved,
+                vec![
+                    file("Shared/tokyo-night.jpg", (5184, 3456), 41, 20240330, true),
+                    file(
+                        "Downloads/tokyo-night (1).jpg",
+                        (5184, 3456),
+                        98,
+                        20240328,
+                        true,
+                    ),
+                ],
+            ),
+            (
+                Resaved,
+                vec![
+                    file(
+                        "Camera Roll/VID_20240817.mp4",
+                        (3840, 2160),
+                        3120,
+                        20240817,
+                        true,
+                    ),
+                    file(
+                        "Downloads/VID_20240817_1.mp4",
+                        (1280, 720),
+                        240,
+                        20240818,
+                        true,
+                    ),
+                    file("WhatsApp/VID-WA0007.mp4", (848, 480), 61, 20240818, false),
+                ],
+            ),
+            (
+                Resaved,
+                vec![
+                    file("Exports/dunes_final.png", (3000, 2000), 112, 20220509, true),
+                    file("Exports/dunes_final.webp", (3000, 2000), 9, 20220510, true),
+                ],
+            ),
+            (
+                Resaved,
+                vec![
+                    file("Camera Roll/IMG_2208.jpg", (4000, 3000), 52, 20240811, true),
+                    file("Messages/IMG_2208.jpg", (4000, 3000), 51, 20240812, false),
+                ],
+            ),
+            (
+                Identical,
+                vec![
+                    file("Drone/clip_0031.mov", (1920, 1080), 860, 20230722, true),
+                    file("Drone/clip_0031 (1).mov", (1920, 1080), 860, 20230722, true),
+                ],
+            ),
+        ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        sample::{design, file, report},
+        *,
+    };
+
+    fn rules(order: &[Rule]) -> RuleSet {
+        RuleSet {
+            order: order.to_vec(),
+            ..RuleSet::default()
+        }
+    }
+
+    /// A 12 MP photo that ties with its like on every rule but the ones about names.
+    fn photo(rel: &str) -> MediaFile {
+        file(rel, (4000, 3000), 50, 20240817, true)
+    }
+
+    /// The outcome for one re-saved group.
+    fn decided(files: Vec<MediaFile>, rules: &RuleSet) -> Outcome {
+        let report = report(vec![(MatchLevel::Resaved, files)]);
+        decide(&report, &report.groups[0], rules, None)
+    }
+
+    #[track_caller]
+    fn wins(files: Vec<MediaFile>, rule: Rule, winner: FileId) {
+        assert_eq!(decided(files, &rules(&[rule])), kept(winner, rule));
+    }
+
+    #[track_caller]
+    fn ties(files: Vec<MediaFile>, rule: Rule) {
+        assert_eq!(decided(files, &rules(&[rule])), Outcome::Undecided);
+    }
+
+    fn kept(file: FileId, rule: Rule) -> Outcome {
+        Outcome::Keep {
+            files: vec![file],
+            by: DecidedBy::Rule(rule),
+        }
+    }
+
+    #[test]
+    fn the_design_sample_is_decided_as_drawn() {
+        let report = design();
+        let outcomes: Vec<Outcome> = report
+            .groups
+            .iter()
+            .map(|group| decide(&report, group, &RuleSet::default(), None))
+            .collect();
+        assert_eq!(
+            outcomes,
+            [
+                kept(0, Rule::Resolution),
+                Outcome::Undecided,
+                kept(5, Rule::CleanName),
+                kept(9, Rule::Size),
+                kept(10, Rule::Resolution),
+                kept(13, Rule::Format),
+                kept(15, Rule::Metadata),
+                kept(17, Rule::CleanName),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_first_rule_that_separates_decides() {
+        let files = || {
+            vec![
+                file("a.jpg", (4000, 3000), 20, 20240101, false),
+                file("b (1).jpg", (4000, 3000), 50, 20230101, true),
+                file("c.jpg", (400, 300), 90, 20220101, true),
+            ]
+        };
+        let order = [Rule::Resolution, Rule::CleanName, Rule::Size];
+        assert_eq!(decided(files(), &rules(&order)), kept(0, Rule::CleanName));
+        let order = [Rule::Resolution, Rule::Size, Rule::CleanName];
+        assert_eq!(decided(files(), &rules(&order)), kept(1, Rule::Size));
+        assert_eq!(
+            decided(files(), &rules(&[Rule::Older])),
+            kept(2, Rule::Older)
+        );
+        assert_eq!(decided(files(), &rules(&[])), Outcome::Undecided);
+    }
+
+    #[test]
+    fn an_unknown_resolution_neither_wins_nor_loses() {
+        let unknown = |rel| {
+            let mut file = photo(rel);
+            file.info.width = None;
+            file
+        };
+        let small = || file("small.jpg", (400, 300), 50, 20240817, true);
+        ties(vec![photo("a.jpg"), unknown("b.jpg")], Rule::Resolution);
+        ties(vec![small(), unknown("b.jpg")], Rule::Resolution);
+        ties(vec![unknown("a.jpg"), unknown("b.jpg")], Rule::Resolution);
+        // It does not save the copy that is known to be smaller.
+        let files = vec![small(), photo("a (1).jpg"), unknown("b.jpg")];
+        let order = [Rule::Resolution, Rule::CleanName];
+        assert_eq!(decided(files, &rules(&order)), kept(2, Rule::CleanName));
+        // A damaged header can say 0.
+        let mut zero = photo("b.jpg");
+        zero.info.width = Some(0);
+        ties(vec![small(), zero], Rule::Resolution);
+    }
+
+    #[test]
+    fn formats_rank_as_documented() {
+        let ranked = [
+            "a.dng", "a.heic", "a.avif", "a.png", "a.jpg", "a.webp", "a.gif",
+        ];
+        for pair in ranked.windows(2) {
+            wins(vec![photo(pair[1]), photo(pair[0])], Rule::Format, 1);
+        }
+        ties(
+            vec![photo("a.png"), photo("a.tif"), photo("a.bmp")],
+            Rule::Format,
+        );
+        ties(vec![photo("a.cr2"), photo("a.dng")], Rule::Format);
+        ties(
+            vec![photo("a.mp4"), photo("a.mov"), photo("a.avi")],
+            Rule::Format,
+        );
+    }
+
+    #[test]
+    fn size_has_slack_and_only_compares_one_format() {
+        let sized = |rel, size| file(rel, (4000, 3000), size, 20240817, true);
+        wins(
+            vec![sized("a.jpg", 969), sized("b.jpg", 1000)],
+            Rule::Size,
+            1,
+        );
+        ties(vec![sized("a.jpg", 970), sized("b.jpg", 1000)], Rule::Size);
+        ties(vec![sized("a.heic", 20), sized("a.jpg", 60)], Rule::Size);
+        wins(vec![sized("a.jpeg", 20), sized("a.JPG", 60)], Rule::Size, 1);
+        // One name in dupe, two formats in truth.
+        ties(vec![sized("a.wmv", 20), sized("a.mpg", 60)], Rule::Size);
+        ties(vec![sized("a.cr2", 60), sized("a.dng", 20)], Rule::Size);
+        wins(vec![sized("a.cr2", 60), sized("b.CR2", 20)], Rule::Size, 0);
+        // The formats left count, not those of the whole group.
+        let files = vec![
+            sized("a.heic", 20),
+            file("b.jpg", (400, 300), 1, 20240817, true),
+            sized("c.heic", 30),
+        ];
+        let order = [Rule::Resolution, Rule::Size];
+        assert_eq!(decided(files, &rules(&order)), kept(2, Rule::Size));
+        let mut huge = sized("a.jpg", 1);
+        huge.size = u64::MAX;
+        wins(vec![sized("b.jpg", 1), huge], Rule::Size, 1);
+    }
+
+    #[test]
+    fn metadata_counts_what_is_recorded() {
+        let mut two = photo("a.jpg");
+        two.info.has_location = false;
+        let mut other_two = photo("b.jpg");
+        other_two.info.has_camera = false;
+        ties(vec![two.clone(), other_two], Rule::Metadata);
+        wins(vec![two.clone(), photo("c.jpg")], Rule::Metadata, 1);
+        // Read, and found to have none.
+        let stripped = file("s.jpg", (4000, 3000), 50, 20240817, false);
+        wins(vec![stripped, two.clone()], Rule::Metadata, 1);
+        let mut unread = photo("u.jpg");
+        unread.info = MediaInfo::default();
+        ties(vec![unread, two], Rule::Metadata);
+    }
+
+    #[test]
+    fn clean_names_win() {
+        wins(
+            vec![photo("a - Copy.jpg"), photo("b/a.jpg")],
+            Rule::CleanName,
+            1,
+        );
+        wins(vec![photo("a_1.jpg"), photo("b/A.jpg")], Rule::CleanName, 1);
+        ties(
+            vec![photo("IMG_1.jpg"), photo("IMG_7.jpg")],
+            Rule::CleanName,
+        );
+        ties(
+            vec![photo("a (1).jpg"), photo("a - Copy.jpg")],
+            Rule::CleanName,
+        );
+        wins(
+            vec![photo("Holiday (12) - Copy.jpg"), photo("Holiday (12).jpg")],
+            Rule::CleanName,
+            1,
+        );
+    }
+
+    #[test]
+    fn preferred_folders_rank_in_order_and_cover_what_is_inside() {
+        let prefer = |folders: &[&str]| RuleSet {
+            order: vec![Rule::PreferredFolder],
+            preferred_folders: folders.iter().map(PathBuf::from).collect(),
+            ..RuleSet::default()
+        };
+        let files = || {
+            vec![
+                photo("Downloads/a.jpg"),
+                photo("Drone/2023/a.jpg"),
+                photo("Camera Roll/a.jpg"),
+                photo("a.jpg"),
+            ]
+        };
+        let by = |winner| kept(winner, Rule::PreferredFolder);
+        assert_eq!(decided(files(), &prefer(&["Drone", "Camera Roll"])), by(1));
+        assert_eq!(decided(files(), &prefer(&["Camera Roll", "Drone"])), by(2));
+        assert_eq!(decided(files(), &prefer(&["camera roll"])), by(2));
+        assert_eq!(decided(files(), &prefer(&["./Drone/2023"])), by(1));
+        for folders in [
+            &[][..],
+            &["Iceland"],
+            &["Drone/2022"],
+            // Every file is in the scanned folder.
+            &[""],
+            // Not a folder of that name.
+            &["Cam"],
+        ] {
+            assert_eq!(decided(files(), &prefer(folders)), Outcome::Undecided);
+        }
+    }
+
+    #[test]
+    fn a_missing_date_neither_wins_nor_loses() {
+        let dated = |rel, modified_ms| MediaFile {
+            modified_ms,
+            ..photo(rel)
+        };
+        let (march, april) = (Some(1_709_251_200_000), Some(1_711_929_600_000));
+        wins(
+            vec![dated("a.jpg", april), dated("b.jpg", march)],
+            Rule::Older,
+            1,
+        );
+        ties(
+            vec![dated("a.jpg", march), dated("b.jpg", march)],
+            Rule::Older,
+        );
+        // None, 1970, 1980 and the start of Windows' own calendar.
+        for nothing in [
+            None,
+            Some(0),
+            Some(315_532_800_000),
+            Some(-11_644_473_600_000),
+        ] {
+            ties(
+                vec![dated("a.jpg", april), dated("b.jpg", nothing)],
+                Rule::Older,
+            );
+        }
+    }
+
+    #[test]
+    fn a_pick_wins_over_the_rules() {
+        let report = design();
+        let group = &report.groups[0];
+        let decide = |pick: &[FileId]| decide(&report, group, &RuleSet::default(), Some(pick));
+        let you = |files: &[FileId]| Outcome::Keep {
+            files: files.to_vec(),
+            by: DecidedBy::You,
+        };
+        assert_eq!(decide(&[1]), you(&[1]));
+        assert_eq!(decide(&[2, 0]), you(&[0, 2]));
+        assert_eq!(decide(&[1, 7]), you(&[1]));
+        assert_eq!(decide(&[]), kept(0, Rule::Resolution));
+        assert_eq!(decide(&[7]), kept(0, Rule::Resolution));
+    }
+
+    #[test]
+    fn similar_photos_wait_for_the_user() {
+        let mut report = design();
+        report.groups[0].level = MatchLevel::Similar;
+        let group = &report.groups[0];
+        let rules = RuleSet::default();
+        assert_eq!(decide(&report, group, &rules, None), Outcome::Undecided);
+        assert_eq!(
+            decide(&report, group, &rules, Some(&[1])),
+            Outcome::Keep {
+                files: vec![1],
+                by: DecidedBy::You
+            }
+        );
+    }
 }

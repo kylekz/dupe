@@ -60,10 +60,10 @@ fn crash_after<T>(
     fault::until_crash(|| fault::with(hook, body))
 }
 
-fn crash_everywhere(hook: fn(&str) -> io::Result<()>) {
+pub(super) fn crash_everywhere(drive: &Path, hook: fn(&str) -> io::Result<()>) {
     let mut steps = 0;
     loop {
-        let world = World::new();
+        let world = World::on(drive);
         let (moves, renames) = scene(&world);
         let before = contents(&world);
         let finished = crash_after(steps, hook, || {
@@ -97,17 +97,17 @@ fn crash_everywhere(hook: fn(&str) -> io::Result<()>) {
 
 #[test]
 fn a_crash_at_any_step_of_a_clean_up() {
-    crash_everywhere(|_| Ok(()));
+    crash_everywhere(&std::env::temp_dir(), |_| Ok(()));
 }
 
 #[test]
 fn a_crash_at_any_step_of_a_clean_up_to_another_drive() {
-    crash_everywhere(apart);
+    crash_everywhere(&std::env::temp_dir(), apart);
 }
 
 #[test]
 fn a_crash_on_a_drive_without_file_numbers() {
-    fault::without_numbers(|| crash_everywhere(|_| Ok(())));
+    fault::without_numbers(|| crash_everywhere(&std::env::temp_dir(), |_| Ok(())));
 }
 
 /// Without numbers dupe cannot be sure which copy is spare, so both may stay.

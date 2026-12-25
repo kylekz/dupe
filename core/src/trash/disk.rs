@@ -183,6 +183,10 @@ pub(super) fn trouble(error: &io::Error) -> Trouble {
         Kind::PermissionDenied | Kind::ReadOnlyFilesystem => Trouble::NoPermission,
         Kind::StorageFull | Kind::QuotaExceeded => Trouble::DiskFull,
         Kind::FileTooLarge => too_large(),
+        // ERROR_INVALID_NAME: too long for one name, or with a character this drive cannot store.
+        Kind::InvalidFilename if error.raw_os_error() == Some(123) && cfg!(windows) => {
+            Trouble::Other("The drive it would go to does not allow its name.".into())
+        }
         Kind::InvalidFilename => {
             Trouble::Other("Its path in the new place would be too long.".into())
         }
@@ -504,15 +508,23 @@ impl<'a> Mover<'a> {
         if copied != before.len() {
             return Err(changed());
         }
-        let mut times = FileTimes::new();
-        if let Ok(modified) = before.modified() {
-            times = times.set_modified(modified);
+        // Before the times, which it changes.
+        sys::copy_streams(from, part);
+        let times = [
+            before
+                .modified()
+                .map(|time| FileTimes::new().set_modified(time)),
+            before
+                .accessed()
+                .map(|time| FileTimes::new().set_accessed(time)),
+            Ok(sys::with_created(FileTimes::new(), &before)),
+        ];
+        // One by one: Windows gives zero for a time that a drive does not know,
+        // and turns down all that are set together with it. Not every drive can
+        // keep them, and the content matters more.
+        for time in times.into_iter().flatten() {
+            let _ = copy.set_times(time);
         }
-        if let Ok(accessed) = before.accessed() {
-            times = times.set_accessed(accessed);
-        }
-        // Not every drive can keep them, and the content matters more.
-        let _ = copy.set_times(sys::with_created(times, &before));
         point("flush copy")?;
         copy.sync_all()?;
         drop(copy);

@@ -12,16 +12,9 @@ pub(crate) fn fold(name: &OsStr) -> String {
     {
         use std::{fmt::Write, os::windows::ffi::OsStrExt};
         let mut folded = String::new();
-        for unit in char::decode_utf16(name.encode_wide()) {
+        for unit in char::decode_utf16(name.encode_wide().map(super::sys::upper)) {
             match unit {
-                Ok(c) => {
-                    // One letter to one letter, as NTFS does: "ß" is not "SS".
-                    let mut upper = c.to_uppercase();
-                    folded.push(match (upper.next(), upper.next()) {
-                        (Some(one), None) => one,
-                        _ => c,
-                    });
-                }
+                Ok(c) => folded.push(c),
                 Err(lone) => {
                     let _ = write!(folded, "\u{fffd}{:04X}", lone.unpaired_surrogate());
                 }

@@ -1,6 +1,8 @@
 //! Random clean-ups, restores, faults and crashes, with a user who changes
 //! things in between. Whatever happens, no content may be lost.
 
+use std::collections::HashMap;
+
 use super::*;
 
 /// xorshift: the same numbers on every machine for one seed.
@@ -273,4 +275,117 @@ fn no_content_is_ever_lost() {
     }
     eprintln!("{games} games: {moved} files moved, {restored} restored");
     assert!(games < 40 || (moved > 300 && restored > 100));
+}
+
+/// Two scanned folders with the same names in them, trash folders they share,
+/// kept files that change names, and restores in any order. Every file is one
+/// of a kind but for its size, so any mix-up shows.
+#[test]
+fn every_file_comes_back_to_its_own_place() {
+    let mut restored = 0;
+    for seed in 1_u64..=12 {
+        restored += play_with_places(Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1));
+    }
+    assert!(restored > 200, "{restored}");
+}
+
+fn play_with_places(mut dice: Dice) -> usize {
+    let world = World::new();
+    let journal = world.journal();
+    let roots = ["Camera", "Phone"].map(|name| world.path(name));
+    for root in &roots {
+        fs::create_dir(root).unwrap();
+    }
+    let places = [
+        in_scanned(),
+        beside(),
+        folder(&world.path("shared")),
+        folder(&roots[0].join("bin")),
+    ];
+    let read = |path: &Path| fs::read_to_string(path).ok();
+    let library = |root: &Path| -> Vec<PathBuf> {
+        let mut found: Vec<_> = files(root).into_keys().map(|rel| root.join(rel)).collect();
+        found.retain(|path| !path.starts_with(roots[0].join("bin")));
+        found.retain(|path| path.components().all(|part| part.as_os_str() != "!trash"));
+        found
+    };
+    // What each clean-up moved, by its id and the path in the trash folder.
+    let mut moved = HashMap::new();
+    let (mut made, mut restored) = (0, 0);
+    for _ in 0..25 {
+        for _ in 0..4 {
+            let root = dice.pick(&roots);
+            let path = root.join(format!("{}{}", dice.pick(&FOLDERS), dice.pick(&NAMES)));
+            if !path.exists() {
+                made += 1;
+                put(&path, &format!("picture {made:04}"));
+            }
+        }
+
+        let root = dice.pick(&roots).clone();
+        let mut there = library(&root);
+        if there.len() > 1 {
+            let kept = there.swap_remove(dice.roll(there.len()));
+            there.retain(|_| dice.one_in(2));
+            let moves: Vec<_> = there.iter().map(|path| ask(path, &kept)).collect();
+            let renames = [rename(&kept, *dice.pick(&NAMES))];
+            let before = world.files();
+            let place = dice.pick(&places);
+            let (batch, report) = journal
+                .execute(&root, place, &moves, &renames, &mut |_| {})
+                .unwrap();
+            assert_eq!(report.done, there);
+            for entry in &batch.entries {
+                let rel = entry.original.strip_prefix(world.root()).unwrap();
+                let content = before[&rel.to_string_lossy().replace('\\', "/")].clone();
+                assert_eq!(read(&entry.trashed).as_ref(), Some(&content));
+                moved.insert((batch.id.clone(), entry.trashed.clone()), content);
+            }
+        }
+
+        // The person empties some of the trash, and changes some of the names.
+        let batches = journal.batches();
+        for entry in batches.iter().flat_map(|batch| &batch.entries) {
+            let content = &moved[&(owner(&batches, entry), entry.trashed.clone())];
+            assert_eq!(read(&entry.trashed).as_ref(), Some(content));
+            if dice.one_in(12) {
+                fs::remove_file(&entry.trashed).unwrap();
+            }
+        }
+        for path in library(dice.pick(&roots)) {
+            let to = path.with_file_name(*dice.pick(&NAMES));
+            if dice.one_in(6) && !to.exists() {
+                fs::rename(&path, &to).unwrap();
+            }
+        }
+
+        let batches = journal.batches();
+        if batches.is_empty() || dice.one_in(3) {
+            continue;
+        }
+        let batch = dice.pick(&batches);
+        let mut some = batch.entries.clone();
+        some.retain(|_| dice.one_in(2));
+        let paths: Vec<_> = some.iter().map(|entry| entry.trashed.clone()).collect();
+        let count = world.files().len();
+        let report = journal.restore(&batch.id, &paths).unwrap();
+        assert_eq!((report.failed, &report.done), (vec![], &paths));
+        assert_eq!(world.files().len(), count);
+        for entry in &some {
+            let elsewhere = report.elsewhere.iter().find(|r| r.from == entry.original);
+            let now = elsewhere.map_or(&entry.original, |renamed| &renamed.to);
+            let content = &moved[&(batch.id.clone(), entry.trashed.clone())];
+            assert_eq!(read(now).as_ref(), Some(content), "{}", now.display());
+            restored += 1;
+        }
+    }
+    restored
+}
+
+/// The id of the clean-up that lists `entry`.
+fn owner(batches: &[Batch], entry: &Entry) -> String {
+    let mut owners = batches.iter().filter(|b| b.entries.contains(entry));
+    let id = owners.next().unwrap().id.clone();
+    assert!(owners.next().is_none(), "two clean-ups list one file");
+    id
 }

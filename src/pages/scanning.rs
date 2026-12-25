@@ -104,10 +104,9 @@ fn stacked() -> bool {
 /// One of the page's two lists.
 fn half() -> View {
     view()
-        .flex_1()
         .min_w(px(0.0))
         .gap(px(6.0))
-        .style_when(stacked, |s| s.flex_none())
+        .style_when(|| !stacked(), |s| s.flex_1())
 }
 
 /// A line of one of the page's two lists.

@@ -238,3 +238,22 @@ fn the_folder_box_shows_that_a_drop_is_taken() {
         .unwrap();
     wait_until_ready(&mut app);
 }
+
+#[test]
+fn with_large_text_the_lists_of_a_scan_stand_under_each_other() {
+    let mut app = start();
+    app.set_environment("large text", |env| env.font_scale = 1.5)
+        .unwrap();
+    app.press(SCAN).unwrap();
+    app.wait_for_within("DSC_0192.jpg", SOON).unwrap();
+    let place = |app: &Headless, text: &str| {
+        let layout = app.screen().layout(&format!("text:{text}"));
+        layout.unwrap().expect("it is laid out").bounds
+    };
+    let group = place(&app, "DSC_0192.jpg");
+    let progress = place(&app, "Progress");
+    assert!(progress.top() >= group.bottom());
+    app.set_environment("text as usual", |env| env.font_scale = 1.0)
+        .unwrap();
+    assert!(place(&app, "Progress").left() > place(&app, "DSC_0192.jpg").left());
+}

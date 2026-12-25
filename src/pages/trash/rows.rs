@@ -42,11 +42,13 @@ pub struct Corners {
 }
 
 /// Why something is not where the user would look for it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Note {
     pub text: String,
     /// The file it is about, to show it.
     pub show: Option<PathBuf>,
+    /// The folder it misses, to forget its files.
+    pub forget: Option<Away>,
 }
 
 /// One clean-up: what is left of it, and what the last restore did to it.
@@ -77,7 +79,11 @@ pub struct File {
     pub batch: String,
     pub entry: Entry,
     pub name: String,
+    /// The folder it was in.
     pub from: String,
+    /// The same in two parts: what may be cut off where there is no room for
+    /// all of it, and the folder's own name.
+    pub from_parts: (String, String),
     pub kept: String,
     pub why: Option<SharedString>,
 }
@@ -88,6 +94,9 @@ impl Listing {
         let is_left = |entry: &&Entry| entry.state == EntryState::InTrash;
         let mut told: HashMap<&str, &Returned> =
             returned.iter().map(|r| (r.batch.as_str(), r)).collect();
+        let stayed = returned.iter().flat_map(|r| &r.stayed);
+        let mut reasons: HashMap<_, _> =
+            stayed.map(|s| (s.trashed.clone(), s.why.clone())).collect();
         let mut sections: Vec<Section> = Vec::new();
         for (at, batch) in batches.iter().enumerate() {
             if !batch.entries.iter().any(|e| is_left(&e)) {
@@ -95,12 +104,22 @@ impl Listing {
             }
             let returned = told.remove(batch.id.as_str());
             let left = batch.entries.iter().filter(is_left).map(|e| &e.trashed);
+            let left: HashSet<_> = left.collect();
+            let shared = shared_reason(&reasons, &left);
+            let mut all: Vec<_> = shared
+                .iter()
+                .map(|(why, files)| stay(why, *files))
+                .collect();
+            all.extend(returned.into_iter().flat_map(|r| notes(r, &left)));
+            if let Some((shared, _)) = shared {
+                reasons.retain(|file, why| *why != shared || !left.contains(file));
+            }
             sections.push(Section {
                 batch: Some(at),
                 when_ms: batch.when_ms,
                 root: batch.root.clone(),
                 message: returned.map(message).unwrap_or_default(),
-                notes: returned.map_or(Vec::new(), |r| notes(r, &left.collect())),
+                notes: all,
             });
         }
         // Clean-ups with nothing left still tell how it went.
@@ -142,9 +161,8 @@ impl Listing {
                 *last = true;
             }
         }
-        let stayed = returned.iter().flat_map(|r| &r.stayed);
         Self {
-            reasons: stayed.map(|s| (s.trashed.clone(), s.why.clone())).collect(),
+            reasons,
             batches,
             sections,
             unlisted,
@@ -250,6 +268,7 @@ impl Listing {
             batch: batch.id.clone(),
             name: format::name(&entry.original),
             from: folder(&entry.original, &batch.root),
+            from_parts: folder_parts(&entry.original, &batch.root),
             kept: kept_instead(batch, entry),
             why: self.reasons.get(&entry.trashed).cloned(),
             entry: entry.clone(),
@@ -284,6 +303,18 @@ fn folder(path: &Path, root: &Path) -> String {
     }
 }
 
+/// [`folder`] as what is before the folder's own name, and that name with the
+/// separator before it: `Backup 2024/Camera` and `/2023-06 Roma`.
+fn folder_parts(path: &Path, root: &Path) -> (String, String) {
+    let whole = folder(path, root);
+    match whole.rfind(std::path::is_separator) {
+        Some(at) if at > 0 && at + 1 < whole.len() => {
+            (whole[..at].to_owned(), whole[at..].to_owned())
+        }
+        _ => (String::new(), whole),
+    }
+}
+
 /// The copy that stayed, under its name now; with its folder when it has the
 /// same name as the file that went.
 fn kept_instead(batch: &Batch, entry: &Entry) -> String {
@@ -310,6 +341,30 @@ fn message(returned: &Returned) -> String {
     }
 }
 
+/// Why most of the files `left` of a clean-up are still here, when several are for
+/// one reason, and how many: said once above them, as when their folder is away.
+fn shared_reason(
+    reasons: &HashMap<PathBuf, SharedString>,
+    left: &HashSet<&PathBuf>,
+) -> Option<(SharedString, usize)> {
+    let mut files: HashMap<&SharedString, usize> = HashMap::new();
+    for why in left.iter().filter_map(|file| reasons.get(*file)) {
+        *files.entry(why).or_default() += 1;
+    }
+    let (why, files) = files.into_iter().max_by_key(|(_, files)| *files)?;
+    (files > 1 && files * 2 > left.len()).then(|| (why.clone(), files))
+}
+
+fn stay(why: &SharedString, files: usize) -> Note {
+    Note {
+        text: format!(
+            "{} stayed here, each for the same reason. {why}",
+            format::plural(files, "file")
+        ),
+        ..Note::default()
+    }
+}
+
 /// What needs a row of its own: files under another name, and files that are
 /// neither back nor in the table (`left`).
 fn notes(returned: &Returned, left: &HashSet<&PathBuf>) -> Vec<Note> {
@@ -321,6 +376,7 @@ fn notes(returned: &Returned, left: &HashSet<&PathBuf>) -> Vec<Note> {
             format::name(to)
         ),
         show: Some(to.clone()),
+        forget: None,
     };
     let missing = |stayed: &Stayed| Note {
         text: format!(
@@ -328,7 +384,7 @@ fn notes(returned: &Returned, left: &HashSet<&PathBuf>) -> Vec<Note> {
             format::name(&stayed.original),
             stayed.why
         ),
-        show: None,
+        ..Note::default()
     };
     let stayed = returned.stayed.iter();
     let missed = stayed.filter(|stayed| !left.contains(&stayed.trashed));
@@ -354,8 +410,9 @@ fn not_listed(unlisted: &Unlisted) -> Vec<Note> {
     let unreadable = unreadable.map(|text| Note {
         text,
         show: unlisted.unreadable.first().cloned(),
+        forget: None,
     });
-    let away = unlisted.away.iter().map(|Away { folder, files }| Note {
+    let away = unlisted.away.iter().map(|away @ Away { folder, files }| Note {
         text: format!(
             "{} {} not listed, because {} isn’t there now. Connect its drive, or put the folder back.",
             format::plural(*files, "moved file"),
@@ -363,6 +420,7 @@ fn not_listed(unlisted: &Unlisted) -> Vec<Note> {
             format::path(folder)
         ),
         show: None,
+        forget: Some(away.clone()),
     });
     unreadable.into_iter().chain(away).collect()
 }
@@ -534,6 +592,67 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_that_most_files_share_is_said_once() {
+        let names = ["a.jpg", "b.jpg", "c.jpg", "d.jpg"];
+        let stayed = |whys: &[&'static str]| {
+            let stayed = names.iter().zip(whys).map(|(name, why)| Stayed {
+                original: Path::new("/p").join(name),
+                trashed: Path::new("/p/!trash").join(name),
+                why: (*why).into(),
+            });
+            Returned {
+                stayed: stayed.collect(),
+                ..returned("1", 1)
+            }
+        };
+        let entries = || names.map(|name| entry(name, "e.jpg", InTrash)).into();
+        let said = |whys: &[&'static str]| {
+            let list = listing(vec![batch("1", 1, entries())], &[stayed(whys)]);
+            let notes = list.sections[0].notes.iter().map(|n| n.text.clone());
+            let files = (0..4).map(|at| list.file(0, at).unwrap().why);
+            let files = files.map(|why| why.map_or(String::new(), |why| why.to_string()));
+            (notes.collect::<Vec<_>>(), files.collect::<Vec<_>>())
+        };
+        let (notes, files) = said(&["Not there."; 4]);
+        assert_eq!(
+            notes,
+            ["4 files stayed here, each for the same reason. Not there."]
+        );
+        assert_eq!(files, [""; 4]);
+        // One with a reason of its own keeps it.
+        let (notes, files) = said(&["Away.", "Away.", "In use.", "Away."]);
+        assert_eq!(
+            notes,
+            ["3 files stayed here, each for the same reason. Away."]
+        );
+        assert_eq!(files, ["", "", "In use.", ""]);
+        // Which two of the four are in use is what matters here.
+        let (notes, files) = said(&["In use.", "Last.", "In use."]);
+        assert_eq!(notes, [""; 0]);
+        assert_eq!(files, ["In use.", "Last.", "In use.", ""]);
+    }
+
+    #[test]
+    fn a_folder_is_cut_before_its_own_name() {
+        let parts = |rel: &str| {
+            let rel: PathBuf = rel.split('/').collect();
+            let (outer, own) = folder_parts(&Path::new("/p").join(rel), Path::new("/p"));
+            (outer.replace('\\', "/"), own.replace('\\', "/"))
+        };
+        let of = |outer: &str, own: &str| (outer.to_owned(), own.to_owned());
+        assert_eq!(parts("a.jpg"), of("", "p"));
+        assert_eq!(parts("Camera/a.jpg"), of("", "Camera"));
+        assert_eq!(
+            parts("Backup 2024/old laptop/Camera/a.jpg"),
+            of("Backup 2024/old laptop", "/Camera")
+        );
+        // Not in the scanned folder.
+        let (_, own) = folder_parts(Path::new("/other/Camera/a.jpg"), Path::new("/p"));
+        assert_eq!(own.replace('\\', "/"), "/Camera");
+        assert_eq!(folder_parts(Path::new("/a.jpg"), Path::new("/p")).0, "");
+    }
+
+    #[test]
     fn a_clean_up_that_is_all_back_says_so_in_its_place() {
         let list = listing(
             vec![batch("1", 10, vec![entry("c.jpg", "e.jpg", InTrash)])],
@@ -606,6 +725,11 @@ mod tests {
                 "1,200 moved files are not listed, because /old isn’t there now. Connect its drive, or put the folder back.",
             ]
         );
+        // Only what misses a folder can be forgotten.
+        let forget: Vec<_> = list.unlisted.iter().map(|n| n.forget.clone()).collect();
+        assert_eq!(forget[0], None);
+        let away: Vec<_> = unlisted.away.iter().cloned().map(Some).collect();
+        assert_eq!(forget[1..], away);
         let two = Unlisted {
             unreadable: vec!["/data/1-7.json".into(), "/data/2-9.json".into()],
             away: Vec::new(),

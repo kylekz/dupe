@@ -218,18 +218,35 @@ fn a_folder_that_cannot_be_read_is_reported_and_the_rest_is_listed() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     if is_locked {
         assert_eq!(names(&listing), ["a.jpg", "open/c.jpg"]);
-        let reason = SkipReason::Unreadable;
-        assert_eq!(
-            listing.skipped,
-            [Skipped {
-                path: locked,
-                reason
-            }]
-        );
+        assert_eq!(listing.skipped, [Skipped::folder(&locked)]);
+        assert!(listing.skipped[0].is_folder());
         assert_eq!(progress.snapshot().skipped, 1);
         progress.left_out(|files| assert_eq!(files, listing.skipped));
         assert!(as_root.is_err());
     }
+}
+
+#[test]
+fn a_file_with_two_names_is_listed_once() {
+    let root = folder(&["b/photo.jpg", "c/copy.jpg", "d.jpg"]);
+    let path = |name: &str| root.path().join(name);
+    // Copies keep the time, as in Explorer.
+    let time = fs::metadata(path("b/photo.jpg")).unwrap().modified();
+    for name in ["c/copy.jpg", "d.jpg"] {
+        let file = File::options().write(true).open(path(name)).unwrap();
+        file.set_modified(*time.as_ref().unwrap()).unwrap();
+    }
+    fs::create_dir(path("a")).unwrap();
+    for (of, link) in [
+        ("b/photo.jpg", "b/link.jpg"),
+        ("b/photo.jpg", "z.jpg"),
+        ("d.jpg", "a/d.jpg"),
+    ] {
+        fs::hard_link(path(of), path(link)).unwrap();
+    }
+    let listing = list(&options(root.path()));
+    assert_eq!(names(&listing), ["a/d.jpg", "b/link.jpg", "c/copy.jpg"]);
+    assert_eq!(listing.skipped, []);
 }
 
 #[test]

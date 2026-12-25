@@ -169,11 +169,7 @@ fn shortcuts(store: Store) {
     on_key("mod+o", move |_| store.browse());
     on_key("mod+n", move |_| store.new_scan());
     on_key("mod+t", move |_| store.go(Page::Trash));
-    on_key("mod+enter", move |_| match untracked(|| store.page()) {
-        Page::Start => store.start_scan(),
-        Page::Review => store.move_files(),
-        _ => {}
-    });
+    on_key("mod+enter", move |_| store.go_ahead());
     on_key("mod+z", move |_| {
         if untracked(|| store.page()) == Page::Review {
             store.undo();

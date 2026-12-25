@@ -132,9 +132,15 @@ impl Record {
         disk::write_whole(&self.file(folder), &serde_json::to_vec(self)?)
     }
 
-    /// Only for a clean-up that moved nothing.
-    pub fn remove(&self, folder: &Path) {
-        let _ = fs::remove_file(sys::real(&self.file(folder)));
+    /// Only for a clean-up that moved nothing, or that is not to be undone any more.
+    pub fn remove(&self, folder: &Path) -> io::Result<()> {
+        let file = sys::real(&self.file(folder));
+        disk::Patience::new().retry(|| fs::remove_file(&file))
+    }
+
+    /// Whether any of its files is still in the trash folder, as far as it knows.
+    pub fn may_have_files(&self) -> bool {
+        self.entries.iter().any(Item::may_be_in_trash)
     }
 
     /// Works out from the disk what a run that was cut short had done. True when that changed anything.

@@ -37,7 +37,7 @@ mod sys;
 mod tests;
 
 use crate::Format;
-pub(crate) use disk::{is_held, read_whole, set_aside, write_whole};
+pub(crate) use disk::{file_number, is_held, read_whole, set_aside, write_whole};
 pub use place::{NameProblem, PlaceProblem, TrashPlace, check_name, check_place, destination};
 use record::Record;
 
@@ -322,6 +322,20 @@ impl Journal {
         let made = record::made(&records);
         for path in trashed {
             disk::remove_empty_folders(path, &made);
+        }
+        Ok(())
+    }
+
+    /// Drops the record of the clean-ups whose files are in `folder`, one of
+    /// [`Unlisted::away`], as long as it is not there. Those files are not touched,
+    /// and dupe can neither list them nor put them back after this.
+    pub fn forget_away(&self, folder: &Path) -> io::Result<()> {
+        let _lock = self.lock()?;
+        for record in record::load_all(&self.dir) {
+            let is_in = |missing: &Path| paths::same(missing, folder);
+            if record.may_have_files() && record.missing_folder().is_some_and(is_in) {
+                record.remove(&self.dir)?;
+            }
         }
         Ok(())
     }

@@ -333,6 +333,15 @@ impl Store {
         });
     }
 
+    /// What the page's main button does: starts the scan, or moves the files.
+    pub fn go_ahead(&self) {
+        match self.page.get_untracked() {
+            Page::Start => self.start_scan(),
+            Page::Review => self.move_files(),
+            _ => {}
+        }
+    }
+
     /// The setup of a new scan, or the scan that is running.
     pub fn new_scan(&self) {
         self.go(if self.scanning.get_untracked() {

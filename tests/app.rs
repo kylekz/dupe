@@ -129,6 +129,28 @@ fn shortcuts_do_what_the_buttons_do() {
 }
 
 #[test]
+fn ctrl_enter_works_from_the_field_with_the_folders_name() {
+    let mut app = start();
+    app.type_text("label:Folder name", "s").unwrap();
+    app.press_key("mod+enter").unwrap();
+    app.wait_for_within("Move 10 files", Duration::from_secs(20))
+        .unwrap();
+    app.press("Change…").unwrap();
+    // Not a name yet: nothing goes to the last one that was.
+    app.type_text("label:Folder name", ":").unwrap();
+    app.wait_for("A folder name can’t hold :").unwrap();
+    app.press_key("mod+enter").unwrap();
+    app.wait(Duration::from_millis(500)).unwrap();
+    assert!(app.shows("Move 10 files"));
+    app.clear("label:Folder name").unwrap();
+    app.type_text("label:Folder name", "copies").unwrap();
+    app.press_key("mod+enter").unwrap();
+    let copies = format::path(&pictures().join("copies"));
+    app.wait_for(&format!("10 files moved to {copies}"))
+        .unwrap();
+}
+
+#[test]
 fn a_dropped_folder_starts_a_new_scan_and_the_old_review_is_a_step_back() {
     let mut app = review();
     // `/tmp` as `file:///tmp`, `C:\Temp` as `file:///C:/Temp`.

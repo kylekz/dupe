@@ -7,6 +7,7 @@ use std::{
 
 use dupe_core::{
     FileId, GroupId, ScanReport,
+    folders::FolderTies,
     plan::{Plan, PlannedMove},
     rules::{DecidedBy, Outcome, Rule},
     trash::{Batch, EntryState, Report},
@@ -125,10 +126,13 @@ pub struct Planned {
     pub renames: HashMap<FileId, String>,
     /// How many groups each rule decided.
     pub decided: HashMap<Rule, usize>,
+    /// What preferring a folder would do for those that need a pick.
+    pub ties: FolderTies,
 }
 
 impl Planned {
-    /// `plan` with settled groups left as they were decided, and without the files that are gone.
+    /// `plan` with settled groups left as they were decided, and without the files that are
+    /// gone. Its `ties` are not looked at yet.
     pub fn new(mut plan: Plan, report: &ScanReport, done: &Done) -> Self {
         if !done.settled.is_empty() {
             for (id, outcome) in &done.settled {
@@ -193,6 +197,7 @@ impl Planned {
             plan,
             renames,
             decided,
+            ties: FolderTies::default(),
         }
     }
 }

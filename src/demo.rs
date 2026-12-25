@@ -2,8 +2,8 @@
 //!
 //! `DUPE_DEMO=review cargo run`, with `start`, `scanning`, `review`,
 //! `moved` (the review after its files moved), `stuck` (some of them could
-//! not), `thousands` (of groups), `none` (no duplicates), `compare`, `trash` or
-//! `gallery`; add `,dark` or `,light` for an appearance, `,large` or `,200%`
+//! not), `thousands` (of groups), `backup` (most groups differ only by folder),
+//! `none` (no duplicates), `compare`, `trash` or `gallery`; add `,dark` or `,light` for an appearance, `,large` or `,200%`
 //! for a text size, `,no-ffmpeg` for a computer without it, `,many` for a scan
 //! of 100,000 files, and `,unlisted` for moved files that cannot be shown.
 //!
@@ -85,6 +85,7 @@ impl Demo {
             no_ffmpeg: self.no_ffmpeg,
             many: self.many,
             stuck: self.page == "stuck",
+            no_folders: self.page == "backup",
             unlisted: self.unlisted,
             ..DemoEngine::new(self.page == "trash")
         })
@@ -107,6 +108,7 @@ impl Demo {
                 store.pose_scan(progress, 110);
             }
             "thousands" => store.show(thousands(5_000)),
+            "backup" => store.show(backup()),
             "none" => store.show(ScanReport {
                 root: root(),
                 scanned: 11_380,
@@ -404,6 +406,35 @@ pub fn thousands(groups: usize) -> ScanReport {
     many
 }
 
+/// The sample, and forty photos and videos that the backup of an old computer
+/// has again, folders and all.
+fn backup() -> ScanReport {
+    let mut report = report();
+    let album = [
+        ("Camera/2023-06 Rome", 3, "DSC_0871", "jpg"),
+        ("Camera/2023-07 Ankara", 5, "DSC_0192", "jpg"),
+        ("Phone", 15, "IMG_2208", "jpg"),
+        ("Videos", 17, "clip_0031", "mov"),
+    ];
+    for at in 0..40 {
+        let (folder, like, name, extension) = album[at % 13 % album.len()];
+        let mut file = report.files[like].clone();
+        let rel = Path::new(folder).join(format!("{name}-{at:02}.{extension}"));
+        let backup = Path::new("Backup 2024/old laptop/My Pictures").join(&rel);
+        let first = report.files.len();
+        for rel in [backup, rel] {
+            file.path = report.root.join(&rel);
+            file.rel = rel;
+            report.files.push(file.clone());
+        }
+        report.groups.push(Group {
+            level: MatchLevel::Identical,
+            files: vec![first, first + 1],
+        });
+    }
+    report
+}
+
 /// `DUPE_DEMO=crowd`: a comparison of thirty copies with long names, one of
 /// similar shots, and one of pictures dupe cannot show.
 fn crowd() -> ScanReport {
@@ -577,8 +608,12 @@ pub struct DemoEngine {
     many: bool,
     /// Some files do not move at the first try.
     stuck: bool,
+    /// No preferred folder was chosen before.
+    no_folders: bool,
     /// Not everything that was moved can be listed.
     unlisted: bool,
+    /// The folders that are away and not asked for any more.
+    forgotten: Mutex<Vec<PathBuf>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -594,7 +629,9 @@ impl DemoEngine {
             no_ffmpeg: false,
             many: false,
             stuck: false,
+            no_folders: false,
             unlisted: false,
+            forgotten: Mutex::default(),
         };
         if moved {
             let report = report();
@@ -752,7 +789,7 @@ impl Engine for DemoEngine {
 
     fn settings_of(&self, _: &Path) -> FolderSettings {
         let mut settings = lock(&self.settings).clone();
-        if settings.rules.preferred_folders.is_empty() {
+        if settings.rules.preferred_folders.is_empty() && !self.no_folders {
             settings.rules.preferred_folders = ["Camera Roll", "Iceland 2023", "Drone"]
                 .map(PathBuf::from)
                 .into();
@@ -938,9 +975,11 @@ impl Engine for DemoEngine {
             folder: root().join(folder),
             files,
         };
+        let mut away = vec![away("Old laptop", 214), away("Scans", 1)];
+        away.retain(|away| !lock(&self.forgotten).contains(&away.folder));
         Unlisted {
             unreadable: vec![root().join("1735000000000-7.json")],
-            away: vec![away("Old laptop", 214), away("Scans", 1)],
+            away,
         }
     }
 
@@ -961,6 +1000,11 @@ impl Engine for DemoEngine {
 
     fn forget(&self, batch: &str, trashed: &[PathBuf]) -> io::Result<()> {
         self.drop_entries(batch, trashed, false);
+        Ok(())
+    }
+
+    fn forget_away(&self, folder: &Path) -> io::Result<()> {
+        lock(&self.forgotten).push(folder.to_owned());
         Ok(())
     }
 

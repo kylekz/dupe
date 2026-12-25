@@ -257,6 +257,10 @@ impl Engine for TestEngine {
         self.core.forget(batch, trashed)
     }
 
+    fn forget_away(&self, folder: &Path) -> io::Result<()> {
+        self.core.forget_away(folder)
+    }
+
     /// The file itself, as long as it is there.
     fn preview(&self, path: &Path, _: u32) -> Option<PathBuf> {
         self.reading.fetch_add(1, Ordering::SeqCst);
@@ -840,6 +844,31 @@ fn emptying_sends_nothing_when_the_folder_is_not_what_was_shown() {
         assert_eq!(untracked(|| store.batches().len()), 0);
     });
     assert_eq!(sent(&app), Vec::<String>::new());
+}
+
+#[test]
+fn a_folder_that_is_gone_is_forgotten_and_its_files_are_not_touched() {
+    let photos = Photos::new(&[("a.jpg", "one"), ("a (1).jpg", "one")]);
+    let (root, elsewhere) = (photos.root("A"), photos.root("B"));
+    let app = play_and_confirm(
+        &photos.engine,
+        || {},
+        move |store| async move {
+            reviewed(store, root.clone()).await;
+            by_name(store);
+            until("the plan", || store.is_planned()).await;
+            moved(store).await;
+            fs::rename(&root, &elsewhere).unwrap();
+            store.go(Page::Trash);
+            until("the missing folder", || !store.unlisted().away.is_empty()).await;
+            let away = untracked(|| store.unlisted()).away[0].clone();
+            assert_eq!((&away.folder, away.files), (&root, 1));
+            store.forget_away(away);
+            until("the end", || store.unlisted().away.is_empty()).await;
+        },
+    );
+    drop(app);
+    assert_eq!(photos.names("B"), ["!trash/a (1).jpg", "a.jpg"]);
 }
 
 #[test]

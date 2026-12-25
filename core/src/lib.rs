@@ -5,6 +5,7 @@
 //! dupe never deletes a file and never overwrites one.
 
 pub mod fingerprint;
+pub mod folders;
 pub mod matching;
 pub mod model;
 pub mod names;

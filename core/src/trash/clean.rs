@@ -86,7 +86,7 @@ pub(super) fn run(
         }
     }
     if record.entries.is_empty() && record.renames.is_empty() {
-        record.remove(folder);
+        let _ = record.remove(folder);
     } else {
         // The files are where they are: a record that is behind is worked out from them.
         let _ = record.write(folder);

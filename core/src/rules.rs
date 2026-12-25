@@ -134,16 +134,23 @@ pub fn decide(
     if group.level == MatchLevel::Similar {
         return Outcome::Undecided;
     }
-    ask(report, group, rules, |_, _| {})
+    match ask(report, group, rules, |_, _| {}) {
+        (files, Some(rule)) => Outcome::Keep {
+            files,
+            by: DecidedBy::Rule(rule),
+        },
+        (_, None) => Outcome::Undecided,
+    }
 }
 
-/// Asks the rules in order; `heard` gets each one with what it did.
-fn ask(
+/// Asks the rules in order: the copies left, and the rule that left only one.
+/// `heard` gets each rule with what it did.
+pub(crate) fn ask(
     report: &ScanReport,
     group: &Group,
     rules: &RuleSet,
     mut heard: impl FnMut(Rule, Turn),
-) -> Outcome {
+) -> (Vec<FileId>, Option<Rule>) {
     let mut left = group.files.clone();
     let mut decided = None;
     let mut sized = false;
@@ -173,13 +180,7 @@ fn ask(
             decided = Some(rule);
         }
     }
-    match decided {
-        Some(rule) => Outcome::Keep {
-            files: left,
-            by: DecidedBy::Rule(rule),
-        },
-        None => Outcome::Undecided,
-    }
+    (left, decided)
 }
 
 /// What a rule did in a group when its turn came.
@@ -348,7 +349,7 @@ fn quality(format: Format) -> Option<u8> {
 }
 
 /// Whether `file` is in `folder` or in a folder inside it.
-fn holds(folder: &Path, file: &MediaFile) -> bool {
+pub(crate) fn holds(folder: &Path, file: &MediaFile) -> bool {
     let mut inside = file.folder().components();
     folder
         .components()

@@ -74,6 +74,8 @@ pub trait Engine: Send + Sync {
     fn last_copies(&self) -> Vec<PathBuf>;
     fn restore(&self, batch: &str, trashed: &[PathBuf]) -> io::Result<Report>;
     fn forget(&self, batch: &str, trashed: &[PathBuf]) -> io::Result<()>;
+    /// Drops the record of the files in `folder`, one of [`Unlisted::away`].
+    fn forget_away(&self, folder: &Path) -> io::Result<()>;
 
     /// A preview file of the picture or video at `path`, at most `max_side`
     /// wide or tall; `None` when dupe cannot show it.
@@ -350,6 +352,10 @@ impl Engine for CoreEngine {
 
     fn forget(&self, batch: &str, trashed: &[PathBuf]) -> io::Result<()> {
         self.journal()?.forget(batch, trashed)
+    }
+
+    fn forget_away(&self, folder: &Path) -> io::Result<()> {
+        self.journal()?.forget_away(folder)
     }
 
     fn preview(&self, path: &Path, max_side: u32) -> Option<PathBuf> {

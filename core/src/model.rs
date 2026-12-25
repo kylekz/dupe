@@ -178,10 +178,28 @@ pub enum SkipReason {
     CloudOnly,
 }
 
+/// A photo or video that a scan left out, or a folder that it could not look in.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Skipped {
+    /// That of a folder ends in a separator, as only [`Self::folder`] writes it.
     pub path: PathBuf,
     pub reason: SkipReason,
+}
+
+impl Skipped {
+    /// A folder that could not be opened, with who knows what in it.
+    pub fn folder(path: &Path) -> Self {
+        Self {
+            path: path.join(""),
+            reason: SkipReason::Unreadable,
+        }
+    }
+
+    pub fn is_folder(&self) -> bool {
+        let path = self.path.as_os_str().as_encoded_bytes();
+        path.last()
+            .is_some_and(|&end| std::path::is_separator(end.into()))
+    }
 }
 
 /// What a scan found.
@@ -196,4 +214,20 @@ pub struct ScanReport {
     pub skipped: Vec<Skipped>,
     /// Re-saved videos were asked for but not compared, because ffmpeg was not found.
     pub videos_need_ffmpeg: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_skipped_folder_is_not_a_file() {
+        let path = Path::new("photos").join("2024");
+        let folder = Skipped::folder(&path);
+        assert!(folder.is_folder());
+        assert_eq!(folder.path, path);
+        assert!(Skipped::folder(&path.join("")).is_folder());
+        let file = Skipped { path, ..folder };
+        assert!(!file.is_folder());
+    }
 }

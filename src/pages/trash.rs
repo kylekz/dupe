@@ -4,7 +4,7 @@ mod rows;
 
 use std::rc::Rc;
 
-use dupe_core::trash::EntryState;
+use dupe_core::trash::{Away, EntryState};
 use nsh_core::{LiveRegion, platform::HourCycle, prelude::*};
 
 use self::rows::{Corners, File, Listing, Row, trash_folder};
@@ -383,6 +383,7 @@ fn note(
         _ => None,
     });
     let show = computed(move || note.with(|note| note.as_ref()?.show.clone()));
+    let forget = computed(move || note.with(|note| note.as_ref()?.forget.clone()));
     view()
         // A gap between the notes and the table.
         .style_with(move |s| s.pb(px(if corners.get().bottom { 14.0 } else { 0.0 })))
@@ -421,6 +422,25 @@ fn note(
                                 }
                             })
                     },
+                ))
+                .child(when(
+                    move || forget.with(Option::is_some),
+                    move || {
+                        button()
+                            .label("Forget…")
+                            .size(ButtonSize::Small)
+                            .accessibility_label(move || {
+                                let Away { folder, files } = forget.get()?;
+                                let files = format::plural(files, "moved file");
+                                Some(format!("Forget {files} of {}", format::path(&folder)).into())
+                            })
+                            .disabled(busy(store))
+                            .on_press(move || {
+                                if let Some(away) = forget.get_untracked() {
+                                    store.forget_away(away);
+                                }
+                            })
+                    },
                 )),
         )
 }
@@ -454,6 +474,43 @@ fn columns() -> impl IntoElement {
                 .role(AccessibilityRole::ColumnHeader)
                 .child(text(name).number_of_lines(1u32))
         }))
+}
+
+/// The folder a file was in. Where its path is too long, what is before the
+/// folder's own name gives way: the folders of a backup all begin alike.
+fn came_from(file: Memo<Option<File>>) -> View {
+    let part = move |part: fn(&(String, String)) -> &String| {
+        computed(move || {
+            let file = file.get()?;
+            Some(SharedString::from(part(&file.from_parts).clone()))
+        })
+    };
+    let (outer, own) = (part(|p| &p.0), part(|p| &p.1));
+    let whole = move || {
+        let folder = file.with(|f| Some(format::path(f.as_ref()?.entry.original.parent()?)));
+        or_blank(folder.unwrap_or_default().into())
+    };
+    cell(1).child(
+        view()
+            .flex_row()
+            .tooltip(hint(whole))
+            .child(when(
+                move || outer.with(|o| o.as_ref().is_some_and(|o| !o.is_empty())),
+                move || {
+                    text(move || or_blank(outer.get().unwrap_or_default()))
+                        .flex_shrink(1000.0)
+                        .min_w(px(0.0))
+                        .truncate()
+                },
+            ))
+            .child(
+                text(move || or_blank(own.get().unwrap_or_default()))
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .number_of_lines(1u32)
+                    .text_overflow(nsh_core::EllipsizeMode::Middle),
+            ),
+    )
 }
 
 fn file(
@@ -535,7 +592,7 @@ fn file(
                         )),
                 ),
         )
-        .child(cell(1).child(text(read(|f| f.from.clone())).truncate()))
+        .child(came_from(file))
         .child(
             cell(2).child(
                 text(read(|f| f.kept.clone()))

@@ -860,6 +860,23 @@ fn links_are_not_copies() {
     assert_eq!(report.groups.len(), 4);
 }
 
+/// Nor is a second name of one file: moving it away would free nothing.
+#[test]
+fn hard_links_are_not_copies() {
+    let world = World::holiday();
+    let link = |to: &str, at: &str| {
+        fs::hard_link(world.root.join(to), world.root.join(at)).expect("the drive has links");
+    };
+    link("alone.jpg", "alone too.jpg");
+    link("2023/beach.jpg", "2023/zz.jpg");
+    let report = world.scan(MatchLevel::Resaved);
+    assert_eq!(report.scanned, HOLIDAY_PICTURES);
+    assert_eq!(report.groups.len(), 4);
+    let plan = world.plan(&report);
+    let (_, moved) = world.clean(&report, &plan, &TrashPlace::default());
+    assert_eq!(moved.failed, []);
+}
+
 // ------------------------------------------------------------- stopping and errors
 
 #[test]

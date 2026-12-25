@@ -174,6 +174,59 @@ fn a_name_taken_at_the_last_moment_is_not_replaced() {
     }
 }
 
+/// The same for the names that kept and restored files get.
+#[test]
+fn no_rename_replaces_a_file_that_came_a_moment_ago() {
+    let world = World::new();
+    let photo = world.write("photo.jpg", "one");
+    let kept = world.write("photo (1).jpg", "one, but better");
+    let moves = [ask(&photo, &kept)];
+    let renames = [rename(&kept, "photo.jpg")];
+    // Whatever name is about to be given, someone saves a file there first.
+    let saves = |step: &'static str, path: &Path| {
+        let path = path.to_path_buf();
+        move |name: &str| {
+            if name == step && !path.exists() {
+                fs::write(&path, "just saved here")?;
+            }
+            Ok(())
+        }
+    };
+    let (batch, report) = fault::with(saves("rename", &photo), || {
+        world.run_all(&in_scanned(), &moves, &renames)
+    });
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(world.files()["photo.jpg"], "just saved here");
+    assert_eq!(world.files()["photo (1).jpg"], "one, but better");
+    fs::remove_file(&photo).unwrap();
+    let journal = world.journal();
+    journal.restore(&batch.id, &trashed(&batch)).unwrap();
+
+    let (batch, report) = world.run_all(&in_scanned(), &moves, &renames);
+    assert_eq!(report.failed, []);
+    let report = fault::with(saves("rename", &kept), || {
+        journal.restore(&batch.id, &trashed(&batch)).unwrap()
+    });
+    assert_eq!(report.elsewhere[0].to, world.path("photo (restored).jpg"));
+    let expected = [
+        ("photo (1).jpg", "just saved here"),
+        ("photo (restored).jpg", "one"),
+        ("photo.jpg", "one, but better"),
+    ];
+    assert_eq!(
+        world.files(),
+        expected.map(|(a, b)| (a.into(), b.into())).into()
+    );
+
+    let away = world.write("b.jpg", "two");
+    let (batch, _) = world.run(&in_scanned(), &[ask(&away, &photo)]);
+    let report = fault::with(saves("move", &away), || {
+        journal.restore(&batch.id, &trashed(&batch)).unwrap()
+    });
+    assert_eq!(report.elsewhere[0].to, world.path("b (restored).jpg"));
+    assert_eq!(world.files()["b.jpg"], "just saved here");
+}
+
 #[cfg(unix)]
 #[test]
 fn the_fallback_for_old_file_systems_does_not_replace_either() {
@@ -1001,14 +1054,14 @@ fn names_that_are_not_unicode() {
     use std::os::unix::ffi::OsStrExt;
     let world = World::new();
     let kept = world.write("k.jpg", "one");
-    let name = std::ffi::OsStr::from_bytes(b"caf\xe9.jpg");
+    let name = OsStr::from_bytes(b"caf\xe9.jpg");
     let loser = world.root().join(name);
     put(&loser, "one");
     let taken = world.root().join("!trash").join(name);
     put(&taken, "taken");
     let (batch, report) = world.run(&in_scanned(), &[ask(&loser, &kept)]);
     assert_eq!(report.failed, []);
-    let numbered = std::ffi::OsStr::from_bytes(b"caf\xe9 (2).jpg");
+    let numbered = OsStr::from_bytes(b"caf\xe9 (2).jpg");
     assert_eq!(batch.entries[0].trashed.file_name(), Some(numbered));
     assert_eq!(world.journal().batches(), std::slice::from_ref(&batch));
     world

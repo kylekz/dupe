@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// Its own error for each test to tell from dupe's.
+/// The error of a drive without room.
 fn no_space() -> io::Error {
     io::ErrorKind::StorageFull.into()
 }
@@ -281,7 +281,13 @@ fn a_file_edited_in_the_trash_folder_comes_back() {
     let kept = world.write("k.jpg", "one");
     let loser = world.write("a.jpg", "one");
     let (batch, _) = world.run(&in_scanned(), &[ask(&loser, &kept)]);
+    let created = || fs::metadata(&batch.entries[0].trashed).unwrap().created();
+    let before = created().ok();
     put(&batch.entries[0].trashed, "one, and a caption");
+    if before.is_none() || created().ok() != before {
+        eprintln!("skipped: created times are not kept here, as on Wine");
+        return;
+    }
     assert_eq!(world.journal().batches().len(), 1);
     assert_eq!(restore(&world, &batch).failed, []);
     assert_eq!(fs::read_to_string(&loser).unwrap(), "one, and a caption");

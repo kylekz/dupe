@@ -119,7 +119,7 @@ impl fmt::Display for Trouble {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::InUse => "Another program has it open. Close it there and try again.",
-            Self::Changed => "It changed or went away in the meantime. Scan again to include it.",
+            Self::Changed => "It changed or went away in the meantime.",
             Self::KeptMissing => "The copy to keep is no longer there, so this one stayed.",
             Self::KeptChanged => {
                 "The copy to keep has changed since the scan, so this one stayed. Scan again."

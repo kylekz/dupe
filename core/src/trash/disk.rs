@@ -143,12 +143,18 @@ impl Mark {
 
     /// The very same file, whatever its content is now.
     pub fn is(&self, other: &Self) -> bool {
-        // Other than on NTFS, a new file can get the number of one that went.
+        // Other than on NTFS, a new file can get the number of one that went. But
+        // Windows can give a file that takes a name just left the time of the old one.
         let created = cfg!(windows)
             || self.created_ms == other.created_ms
             || self.created_ms.is_none()
             || other.created_ms.is_none();
         self.number.is_some() && self.number == other.number && created
+    }
+
+    /// As [`is`](Self::is), for when the wrong answer would pass a stranger off as this file.
+    pub fn is_surely(&self, other: &Self) -> bool {
+        self.is(other) && self.created_ms.is_some() && self.created_ms == other.created_ms
     }
 
     /// Another file, however alike. Can be wrong on drives that do not store

@@ -3,7 +3,6 @@
 //! files are made by the test itself, where it may.
 
 use std::{
-    ffi::OsStr,
     mem::zeroed,
     os::windows::{
         ffi::OsStrExt,

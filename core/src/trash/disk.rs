@@ -192,6 +192,10 @@ pub(super) fn trouble(error: &io::Error) -> Trouble {
         Kind::PermissionDenied | Kind::ReadOnlyFilesystem => Trouble::NoPermission,
         Kind::StorageFull | Kind::QuotaExceeded => Trouble::DiskFull,
         Kind::FileTooLarge => too_large(),
+        // ERROR_INVALID_NAME: too long for one name, or with a character this drive cannot store.
+        Kind::InvalidFilename if error.raw_os_error() == Some(123) && cfg!(windows) => {
+            Trouble::Other("The drive it would go to does not allow its name.".into())
+        }
         Kind::InvalidFilename => {
             Trouble::Other("Its path in the new place would be too long.".into())
         }
@@ -544,15 +548,23 @@ impl<'a> Mover<'a> {
         if copied != before.len() {
             return Err(changed());
         }
-        let mut times = FileTimes::new();
-        if let Ok(modified) = before.modified() {
-            times = times.set_modified(modified);
+        // Before the times, which it changes.
+        sys::copy_streams(from, part);
+        let times = [
+            before
+                .modified()
+                .map(|time| FileTimes::new().set_modified(time)),
+            before
+                .accessed()
+                .map(|time| FileTimes::new().set_accessed(time)),
+            Ok(sys::with_created(FileTimes::new(), &before)),
+        ];
+        // One by one: Windows gives zero for a time that a drive does not know,
+        // and turns down all that are set together with it. Not every drive can
+        // keep them, and the content matters more.
+        for time in times.into_iter().flatten() {
+            let _ = copy.set_times(time);
         }
-        if let Ok(accessed) = before.accessed() {
-            times = times.set_accessed(accessed);
-        }
-        // Not every drive can keep them, and the content matters more.
-        let _ = copy.set_times(sys::with_created(times, &before));
         point("flush copy")?;
         copy.sync_all()?;
         drop(copy);
@@ -609,10 +621,8 @@ impl<'a> Mover<'a> {
 
     /// True when there is nothing left to do.
     fn settle_one(&mut self, note: &Note) -> bool {
-        let now = match Mark::of(&note.from) {
-            Ok(now) => now,
-            // The move was finished, unless the whole drive is away.
-            Err(_) => return note.from.parent().is_some_and(is_folder),
+        let Ok(now) = Mark::of(&note.from) else {
+            return self.finish(note);
         };
         if !note.seen.looks_like(&now) {
             return true;
@@ -633,6 +643,23 @@ impl<'a> Mover<'a> {
             }
         }
         clean
+    }
+
+    /// Without the original the move was finished, as a rule. But two drives do
+    /// not keep one order: a power cut can undo the copy's last rename and not
+    /// the removal, and then the photo is only in the temporary copy.
+    fn finish(&mut self, note: &Note) -> bool {
+        let near = |path: &Path| path.parent().is_some_and(is_folder);
+        // A whole drive can be away.
+        if !near(&note.from) || !near(&note.to) {
+            return false;
+        }
+        let whole = plain_file(&note.part).is_some_and(|meta| meta.len() == note.seen.size);
+        if !whole || !is_gone(&note.from) || is_there(&note.to) {
+            return true;
+        }
+        let (part, to) = (sys::real(&note.part), sys::real(&note.to));
+        self.rename_real(&part, &to, true, "place copy").is_ok()
     }
 }
 

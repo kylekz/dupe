@@ -7,9 +7,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    FileId, Format, Group, MatchLevel, MediaFile, MediaInfo, MediaKind, ScanReport, names,
-};
+use crate::{FileId, Format, Group, MatchLevel, MediaFile, MediaInfo, ScanReport, names};
 
 /// A copy loses to a rule only when it is known to be worse than another one. What a
 /// rule needs may be unknown for a copy (a header that could not be read, no usable
@@ -19,8 +17,12 @@ pub enum Rule {
     /// Most pixels. Unknown when the headers did not say.
     Resolution,
     /// Most of: date taken, camera, location. Unknown when nothing at all could be
-    /// read from the headers. Between videos of different formats the date does not
-    /// count: converters write the day of the conversion.
+    /// read from the headers.
+    ///
+    /// Dates and places also get into a file later: people add them to scans and
+    /// exports, and converters write the day of the conversion. So between copies of
+    /// different formats only the camera counts, and in one format a date and a place
+    /// together do not beat a camera.
     Metadata,
     /// RAW, HEIC, PNG/TIFF/BMP, AVIF, JPEG, WebP, GIF. Videos always tie, and so do
     /// identical files: one of them has the wrong extension.
@@ -167,28 +169,23 @@ fn best(
         }),
         Rule::Format if group.level == MatchLevel::Identical => left.to_vec(),
         Rule::Format => highest(left, |id| quality(file(id).format)),
-        Rule::Size => {
-            let outweighed = |a: &MediaFile, b: &MediaFile| {
-                same_format(a, b) && u128::from(a.size) * 100 < u128::from(b.size) * 97
-            };
-            left.iter()
-                .copied()
-                .filter(|&id| !left.iter().any(|&other| outweighed(file(id), file(other))))
-                .collect()
-        }
-        Rule::Metadata => {
-            let one_format = one_format(report, left);
-            highest(left, |id| {
-                let info = &file(id).info;
-                let dates_count = one_format || file(id).kind() == MediaKind::Photo;
-                let read = *info != MediaInfo::default();
-                read.then(|| {
-                    u8::from(info.taken_ms.is_some() && dates_count)
-                        + u8::from(info.has_camera)
-                        + u8::from(info.has_location)
-                })
-            })
-        }
+        Rule::Size => unbeaten(left, |a, b| {
+            let (a, b) = (file(a), file(b));
+            same_format(a, b) && u128::from(a.size) * 97 > u128::from(b.size) * 100
+        }),
+        Rule::Metadata => unbeaten(left, |a, b| {
+            let (a, b) = (file(a), file(b));
+            let unread = MediaInfo::default();
+            if a.info == unread || b.info == unread {
+                return false;
+            }
+            let (camera, other_camera) = (a.info.has_camera, b.info.has_camera);
+            if same_format(a, b) {
+                notes(&a.info) > notes(&b.info) && (camera || !other_camera)
+            } else {
+                camera && !other_camera
+            }
+        }),
         Rule::CleanName => {
             let names: Vec<String> = group.files.iter().map(|&id| file(id).name()).collect();
             let siblings = names::Stems::of(&names);
@@ -225,6 +222,19 @@ fn highest<T: Ord>(left: &[FileId], score: impl Fn(FileId) -> Option<T>) -> Vec<
         .filter(|(_, score)| score.is_none() || score.as_ref() == top)
         .map(|(&id, _)| id)
         .collect()
+}
+
+/// The files that no other one beats.
+fn unbeaten(left: &[FileId], beats: impl Fn(FileId, FileId) -> bool) -> Vec<FileId> {
+    left.iter()
+        .copied()
+        .filter(|&id| !left.iter().any(|&other| beats(other, id)))
+        .collect()
+}
+
+/// How much of what [`Rule::Metadata`] counts is recorded.
+fn notes(info: &MediaInfo) -> u8 {
+    u8::from(info.taken_ms.is_some()) + u8::from(info.has_camera) + u8::from(info.has_location)
 }
 
 fn one_format(report: &ScanReport, files: &[FileId]) -> bool {
@@ -583,12 +593,86 @@ mod tests {
         other_two.info.has_camera = false;
         ties(vec![two.clone(), other_two], Rule::Metadata);
         wins(vec![two.clone(), photo("c.jpg")], Rule::Metadata, 1);
+        // Only the camera itself writes its name.
+        let mut camera = photo("a.jpg");
+        (camera.info.taken_ms, camera.info.has_location) = (None, false);
+        let mut added = photo("b.jpg");
+        added.info.has_camera = false;
+        ties(vec![camera, added], Rule::Metadata);
         // Read, and found to have none.
         let stripped = file("s.jpg", (4000, 3000), 50, 20240817, false);
         wins(vec![stripped, two.clone()], Rule::Metadata, 1);
         let mut unread = photo("u.jpg");
         unread.info = MediaInfo::default();
         ties(vec![unread, two], Rule::Metadata);
+    }
+
+    /// Dates and places are added to scans and exports later; a camera's name is not.
+    #[test]
+    fn between_formats_only_the_camera_counts() {
+        let noted = |rel, taken: bool, camera, location| {
+            let mut file = photo(rel);
+            file.info.taken_ms = file.info.taken_ms.filter(|_| taken);
+            file.info.has_camera = camera;
+            file.info.has_location = location;
+            file
+        };
+        let decided = |files| decided(files, &RuleSet::default());
+        for place in [false, true] {
+            let scans = vec![
+                noted("scan.tif", false, false, false),
+                noted("scan.jpg", true, false, place),
+            ];
+            assert_eq!(decided(scans), kept(0, Rule::Format));
+        }
+        let export = vec![
+            noted("a.heic", true, true, false),
+            noted("a.jpg", true, true, true),
+        ];
+        assert_eq!(decided(export), kept(0, Rule::Format));
+        let made = vec![
+            noted("a.jpg", true, true, false),
+            noted("a.png", false, false, false),
+        ];
+        assert_eq!(decided(made), kept(0, Rule::Metadata));
+    }
+
+    /// Two files compare the same way whatever else is in the group.
+    #[test]
+    fn a_third_copy_does_not_change_how_two_compare() {
+        let mut files = Vec::new();
+        for extension in ["jpg", "png"] {
+            for notes in 0..9_u8 {
+                let mut file = photo(&format!("{notes}.{extension}"));
+                file.size = [100, 98, 96][files.len() % 3];
+                file.info.taken_ms = file.info.taken_ms.filter(|_| notes & 1 > 0);
+                file.info.has_camera = notes & 2 > 0;
+                file.info.has_location = notes & 4 > 0;
+                if notes == 8 {
+                    file.info = MediaInfo::default();
+                }
+                files.push(file);
+            }
+        }
+        let count = files.len();
+        let report = report(vec![(MatchLevel::Resaved, files)]);
+        let group = &report.groups[0];
+        for rule in Rule::ALL {
+            let stays = |file, left: &[FileId]| {
+                best(&report, group, &RuleSet::default(), rule, left).contains(&file)
+            };
+            for a in 0..count {
+                for b in (0..count).filter(|b| *b != a) {
+                    for c in (b + 1..count).filter(|c| *c != a) {
+                        assert_eq!(
+                            stays(a, &[a, b, c]),
+                            stays(a, &[a, b]) && stays(a, &[a, c]),
+                            "{rule:?}: {a} beside {b} and {c}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Converting a video writes the day of the conversion into the new file.
